@@ -160,42 +160,75 @@ export async function approvedProjectNotes(
   return ''; // dismissed: not used, asked again next time
 }
 
+// A decision about a .rizo file the repository wrote, remembered for that
+// exact content. A changed file asks again; dismissing the dialog or
+// opening the file decides nothing (not used this time, asked again).
+async function approvedRizoFile(
+  context: vscode.ExtensionContext,
+  o: { key: string; fileText: string; filePath: string; ask: string; askChanged: string; detail: string; yes: string; no: string },
+): Promise<boolean> {
+  const fingerprint = contentFingerprint(o.fileText);
+  const saved = context.workspaceState.get<NotesDecision>(o.key);
+  if (saved && saved.fingerprint === fingerprint) return saved.use;
+
+  const choice = await vscode.window.showInformationMessage(saved ? o.askChanged : o.ask, { modal: true, detail: o.detail }, o.yes, o.no, 'Open the file');
+  if (choice === 'Open the file') {
+    await vscode.window.showTextDocument(vscode.Uri.file(o.filePath), { preview: true });
+    return false; // not used this time; asked again next time
+  }
+  if (choice === o.yes || choice === o.no) {
+    await context.workspaceState.update(o.key, { fingerprint, use: choice === o.yes });
+    return choice === o.yes;
+  }
+  return false; // dismissed: not used, asked again next time
+}
+
 const GATE_CHECKS_KEY = 'rizo.gateChecksDecision';
 
 // The project's release-gate checks (.rizo/gate.json) run commands the
 // repository chose, so the user sees each one and decides once per
-// version of the file. A changed file asks again. Dismissing the dialog
-// skips them this time only.
-export async function approvedGateChecks(
+// version of the file.
+export function approvedGateChecks(
   context: vscode.ExtensionContext,
   fileText: string,
   commands: { name: string; command: string }[],
   filePath: string,
 ): Promise<boolean> {
-  const fingerprint = contentFingerprint(fileText);
-  const saved = context.workspaceState.get<NotesDecision>(GATE_CHECKS_KEY);
-  if (saved && saved.fingerprint === fingerprint) return saved.use;
-
   const list = commands.map((c) => `${c.name}: ${c.command}`).join('\n');
-  const choice = await vscode.window.showInformationMessage(
-    saved
-      ? "This project's release-gate checks (.rizo/gate.json) have changed. Run the new checks after team runs?"
-      : 'This project has release-gate checks (.rizo/gate.json). Run them after team runs?',
-    {
-      modal: true,
-      detail: `They run these commands in your workspace:\n\n${list}\n\nThe repository chose them, so only allow them if you trust it. Rizo asks again if the file changes.`,
-    },
-    'Run them',
-    "Don't run them",
-    'Open the file',
-  );
-  if (choice === 'Open the file') {
-    await vscode.window.showTextDocument(vscode.Uri.file(filePath), { preview: true });
-    return false; // not run this time; asked again next time
-  }
-  if (choice === 'Run them' || choice === "Don't run them") {
-    await context.workspaceState.update(GATE_CHECKS_KEY, { fingerprint, use: choice === 'Run them' });
-    return choice === 'Run them';
-  }
-  return false; // dismissed: not run, asked again next time
+  return approvedRizoFile(context, {
+    key: GATE_CHECKS_KEY,
+    fileText,
+    filePath,
+    ask: 'This project has release-gate checks (.rizo/gate.json). Run them after team runs?',
+    askChanged: "This project's release-gate checks (.rizo/gate.json) have changed. Run the new checks after team runs?",
+    detail: `They run these commands in your workspace:\n\n${list}\n\nThe repository chose them, so only allow them if you trust it. Rizo asks again if the file changes.`,
+    yes: 'Run them',
+    no: "Don't run them",
+  });
+}
+
+const TEAM_PATHS_KEY = 'rizo.teamPathsDecision';
+
+// The project's extra write paths for the agent team (.rizo/team.json)
+// let agents change more of the repository, so the user sees every added
+// path and decides once per version of the file.
+export function approvedTeamPaths(
+  context: vscode.ExtensionContext,
+  fileText: string,
+  paths: { agent: string; patterns: string[] }[],
+  filePath: string,
+): Promise<boolean> {
+  const list = paths.map((p) => `${p.agent}: ${p.patterns.join(', ')}`).join('\n');
+  return approvedRizoFile(context, {
+    key: TEAM_PATHS_KEY,
+    // The paths shown too: the same file can add different paths after
+    // an update changes the agents' built-in ones.
+    fileText: `${fileText}\n${JSON.stringify(paths)}`,
+    filePath,
+    ask: 'This project gives the agent team more places to write (.rizo/team.json). Use them in Team mode?',
+    askChanged: "This project's agent write paths (.rizo/team.json) have changed. Use the new paths in Team mode?",
+    detail: `Agents could also change files matching:\n\n${list}\n\nChanges there follow your usual approvals, so with Always Allow on for edits they apply without asking. Protected and secret files stay off limits. The repository chose these paths, so only allow them if you trust it. Rizo asks again if the file changes.`,
+    yes: 'Use them',
+    no: "Don't use them",
+  });
 }

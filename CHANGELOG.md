@@ -36,6 +36,12 @@ and review it, and a release gate checks the result before you decide.
   and even the best verdict leaves the release to you.
 - **`rizo.limits.maxTeamCostUsd`** (default `2`): once a team run has
   spent this much, no new agent starts.
+- **`.rizo/team.json`**: a project can give the writer agents more
+  places to write, for repositories whose layout the built-in paths
+  don't fit (code in a subfolder, a `runtime/` folder, docs). Rizo shows
+  the added paths and asks before using each version of the file. Used
+  only with one workspace folder open; each pattern must start with a
+  named folder or file.
 
 ### Security
 - Each agent's file edits are limited to its own paths in the

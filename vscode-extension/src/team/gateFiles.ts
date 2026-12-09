@@ -25,22 +25,28 @@ export const MAX_SCANNED_FILE_BYTES = 2 * 1024 * 1024;
 
 export type GateFileRead = { status: 'none' } | { status: 'error'; error: string } | { status: 'found'; text: string; path: string };
 
-// The project's gate file. .rizo itself must be a real folder: a symlink
-// could point the gate at commands from anywhere.
+// The project's gate file.
 export function readGateFile(workspaceRoot: string): GateFileRead {
+  return readRizoFile(workspaceRoot, 'gate.json', MAX_GATE_FILE_BYTES);
+}
+
+// A file in the project's .rizo folder (gate.json, team.json). .rizo itself
+// must be a real folder and the file a regular file: a symlink could point
+// Rizo at commands or paths from anywhere.
+export function readRizoFile(workspaceRoot: string, name: string, max: number): GateFileRead {
   const dir = path.join(workspaceRoot, '.rizo');
-  const file = path.join(dir, 'gate.json');
+  const file = path.join(dir, name);
   try {
     if (!fs.lstatSync(dir).isDirectory()) return { status: 'error', error: '.rizo is not a folder' };
   } catch (err: any) {
     return err?.code === 'ENOENT' ? { status: 'none' } : { status: 'error', error: err?.message ?? String(err) };
   }
-  if (isSymlink(file)) return { status: 'error', error: '.rizo/gate.json is a symlink' };
+  if (isSymlink(file)) return { status: 'error', error: `.rizo/${name} is a symlink` };
   try {
-    return { status: 'found', text: readCapped(file, MAX_GATE_FILE_BYTES), path: file };
+    return { status: 'found', text: readCapped(file, max), path: file };
   } catch (err: any) {
     if (err?.code === 'ENOENT') return { status: 'none' };
-    if (err?.code === 'ELOOP') return { status: 'error', error: '.rizo/gate.json is a symlink' };
+    if (err?.code === 'ELOOP') return { status: 'error', error: `.rizo/${name} is a symlink` };
     return { status: 'error', error: err?.message ?? String(err) };
   }
 }

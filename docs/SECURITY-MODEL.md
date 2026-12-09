@@ -100,6 +100,14 @@ than the single agent, and some get less:
   so a folder swapped for a symlink in between doesn't help.
 - Agents write only in the workspace folders. Folders you granted to the
   chat stay readable but not writable.
+- A project can add write paths for the writer agents in
+  `.rizo/team.json`. That file is repository content, so it is parsed
+  strictly, can't give paths to read-only agents, needs every pattern to
+  start with a named folder or file (so nothing like `**/*.*`), and is
+  used only with one workspace folder open and only after you approve
+  that exact version of it. Protected and secret files stay refused at
+  write time whatever it says. Edits in the added paths follow your
+  usual approvals, so Always Allow for edits covers them too.
 - File changes follow the same approval as in Act mode: a diff and a
   prompt, unless you turned on Always Allow for edits (protected paths
   always ask). Commands can change any file, past an agent's write

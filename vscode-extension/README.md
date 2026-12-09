@@ -96,7 +96,9 @@ To have the gate run your tests, add `.rizo/gate.json` to your project:
 }
 ```
 
-Rizo shows you the commands and asks before running them, and asks again whenever the file changes. The checks never run while the scan has a finding or Malware Protection flagged a file. Team mode works with text only, and **Undo changes** works for a team run like any other reply.
+Rizo shows you the commands and asks before running them, and asks again whenever the file changes. The checks never run while the scan has a finding or Malware Protection flagged a file.
+
+If your code isn't in the usual places (for example it lives in a subfolder), give the agents more write paths in `.rizo/team.json`, such as `{ "writePaths": { "backend": ["packages/api/src/**"] } }`. Rizo shows the added paths and asks first, and uses the file when one workspace folder is open. The format is in the [settings reference](https://github.com/chaitanyaaggarwal9/rizo-bot/blob/main/docs/SETTINGS.md#agent-write-paths). Team mode works with text only, and **Undo changes** works for a team run like any other reply.
 
 ## Rizo Lang
 

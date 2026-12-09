@@ -11,10 +11,11 @@ import { freeChainForTaskType } from '../models/freeModels';
 import { loadSkillsContent } from '../prompt/skillsLoader';
 import { mentionsRizoLang } from '../prompt/skillKeywords';
 import { ToolDefinition, TOOLS, executeTool, runCheckCommand, summarizeToolCall, summarizeToolResult, toolRoots } from '../tools/tools';
-import { listSkillFiles, loadAgentDefinitions, validateTeam } from '../team/agentDefinition';
+import { AgentDefinition, listSkillFiles, loadAgentDefinitions, validateTeam } from '../team/agentDefinition';
 import { addUsage, runTeam, TeamRunResult } from '../team/teamRun';
 import { GateFileState, GateResult, parseGateFile, runGate } from '../team/gate';
-import { readChangedFile, readGateFile } from '../team/gateFiles';
+import { readChangedFile, readGateFile, readRizoFile } from '../team/gateFiles';
+import { MAX_TEAM_FILE_BYTES, parseTeamFile, withExtraWritePaths } from '../team/teamFile';
 import { DEFAULT_MAX_TEAM_COST_USD, makeAgentRunner, summarizeTeamRun, teamBackground, teamEventForView } from '../team/teamSession';
 import { expandSlashCommand } from '../prompt/slashCommands';
 import { loadProjectInstructions, projectInstructionsPath } from '../prompt/projectInstructions';
@@ -56,7 +57,7 @@ import {
   sumThreadCost,
 } from '../storage/threadStore';
 import { frameProjectNotes, isValidThreadId } from '../safety/permissions';
-import { approvedGateChecks, approvedProjectNotes, getFolderGrants, requestFolderGrants } from './trustPrompts';
+import { approvedGateChecks, approvedProjectNotes, approvedTeamPaths, getFolderGrants, requestFolderGrants } from './trustPrompts';
 import { connectedProviderCatalog, getConnectedProvider } from './connectedProviders';
 import { buildChatHtml, openRouterProviderCatalog } from './webviewHtml';
 import { IncomingAttachment, isIncomingAttachment, readAttachmentFile, gitignoreExcludeGlobs } from '../agent/attachments';
@@ -1211,7 +1212,11 @@ export class ChatPanel {
     const roots = toolRoots([]);
     const limits = vscode.workspace.getConfiguration('rizo.limits');
     const maxCostUsd = Math.max(0, Number(limits.get<number>('maxTeamCostUsd', DEFAULT_MAX_TEAM_COST_USD)) || 0);
-    const names = new Map(team.agents.map((a) => [a.id, a.name]));
+    // The project's extra write paths (.rizo/team.json), once approved.
+    const agents = await this.teamWithProjectPaths(team.agents, roots, (text) =>
+      this.post({ type: 'teamEvent', turnId: t.turnId, event: { type: 'note', text } }),
+    );
+    const names = new Map(agents.map((a) => [a.id, a.name]));
     if (t.unpricedProvider && maxCostUsd > 0) {
       const text = `The $${maxCostUsd} cost limit can't stop this run: Rizo has no prices for ${t.unpricedProvider} models, so their cost counts as $0. Press Stop to end it early.`;
       this.post({ type: 'teamEvent', turnId: t.turnId, event: { type: 'note', text } });
@@ -1258,7 +1263,7 @@ export class ChatPanel {
     });
     const result = await runTeam({
       request: t.request,
-      agents: team.agents,
+      agents,
       signal: t.signal,
       maxCostUsd,
       planningContext: t.background,
@@ -1292,7 +1297,7 @@ export class ChatPanel {
         gate = 'no changes';
         this.post({ type: 'teamEvent', turnId: t.turnId, event: { type: 'noGate' } });
       } else {
-        const verifier = team.agents.find((a) => a.id === 'verifier');
+        const verifier = agents.find((a) => a.id === 'verifier');
         gate = await this.runReleaseGate({
           turnId: t.turnId,
           root: roots[0],
@@ -1326,7 +1331,7 @@ export class ChatPanel {
       (r): r is AgentRunResult => !!r,
     );
     return {
-      reply: summarizeTeamRun(result, team.agents, gate),
+      reply: summarizeTeamRun(result, agents, gate),
       completedNormally: !result.stoppedReason && !t.signal.aborted,
       answeredBy: t.model,
       usage,
@@ -1335,6 +1340,38 @@ export class ChatPanel {
       madeMutatingCall: runs.some((r) => r.loop.madeMutatingCall),
       maxConsecutiveToolErrors: Math.max(0, ...runs.map((r) => r.loop.maxConsecutiveToolErrors)),
     };
+  }
+
+  // The team with the write paths the project's .rizo/team.json adds, if
+  // the user allows that version of the file. A file that can't be used
+  // or isn't allowed leaves the built-in paths, and the board says why.
+  private async teamWithProjectPaths(agents: AgentDefinition[], roots: readonly string[], note: (text: string) => void): Promise<AgentDefinition[]> {
+    const read = readRizoFile(roots[0], 'team.json', MAX_TEAM_FILE_BYTES);
+    if (read.status === 'none') return agents;
+    // Paths are matched in whichever folder holds a file, so one folder's
+    // file would also open up the others: only used with one folder open.
+    if (roots.length > 1) {
+      note('.rizo/team.json was not used: it applies only when one workspace folder is open. Agents keep their built-in write paths.');
+      return agents;
+    }
+    if (read.status === 'error') {
+      note(`.rizo/team.json was not used: ${read.error}. Agents keep their built-in write paths.`);
+      return agents;
+    }
+    const parsed = parseTeamFile(read.text, agents);
+    if (parsed.errors.length) {
+      note(`.rizo/team.json was not used: ${parsed.errors.slice(0, 5).join('; ')}. Agents keep their built-in write paths.`);
+      return agents;
+    }
+    const byId = new Map(agents.map((a) => [a.id, a.name]));
+    const paths = Object.entries(parsed.extra).map(([id, patterns]) => ({ agent: byId.get(id) ?? id, patterns }));
+    if (!paths.length) return agents;
+    if (!(await approvedTeamPaths(this.context, read.text, paths, read.path))) {
+      note('The extra write paths in .rizo/team.json are not in use (not allowed this time). Agents keep their built-in write paths.');
+      return agents;
+    }
+    note(`Using .rizo/team.json: ${paths.map((x) => `${x.agent} may also write ${x.patterns.join(', ')}`).join('; ')}.`);
+    return withExtraWritePaths(agents, parsed.extra);
   }
 
   // The release gate after a team run that changed files: the project's

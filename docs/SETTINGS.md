@@ -45,6 +45,38 @@ At most 10 checks, and the file may be at most 8 KB. Any unknown field
 or invalid entry makes Rizo skip the whole file and say why. A check
 passes when its command exits with code 0.
 
+## Agent write paths
+
+Each Team mode agent that edits files has built-in write paths (Backend:
+`src/**`, `api/**`, `server/**`; QA: tests; and so on), measured from the
+top of the workspace folder. If your code lives elsewhere, add
+`.rizo/team.json`:
+
+```json
+{
+  "writePaths": {
+    "backend": ["vscode-extension/src/**", "runtime/**"],
+    "qa": ["vscode-extension/test/**"],
+    "architect": ["docs/**", "README.md"]
+  }
+}
+```
+
+- Keys are agent ids from the extension's `agents/` folder. Only agents
+  that edit files (architect, backend, devops, frontend, qa) can be given
+  paths.
+- At most 20 patterns per agent. `**` is any number of folders and `*`
+  any characters within one name. Each pattern must start with a folder
+  or file name (`packages/api/**`, `README.md`), not a wildcard. Patterns
+  that leave the folder or point at protected or secret files
+  (`.github`, `.vscode`, `.rizo`, `.env` and others) are refused, and
+  those files stay off limits whatever the patterns say.
+- Any invalid entry means Rizo ignores the whole file and says why.
+- Rizo shows you the added paths and asks before using them, and asks
+  again whenever the file changes. Changes in those paths follow your
+  usual approvals, including Always Allow for edits.
+- It is used only when one workspace folder is open.
+
 ## Editor features
 
 | Setting | Default | Description |

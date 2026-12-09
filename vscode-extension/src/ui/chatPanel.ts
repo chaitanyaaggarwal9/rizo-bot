@@ -5,7 +5,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { callOpenRouter, callWithFallback, CallOptions, ChatMessage, ContentPart, Usage } from '../api/openrouter';
+import { callOpenRouter, callWithFallback, CallOptions, ChatMessage, ContentPart } from '../api/openrouter';
 import { detectTaskType, TaskType } from '../routing/modelRouter';
 import { freeChainForTaskType } from '../models/freeModels';
 import { loadSkillsContent } from '../prompt/skillsLoader';
@@ -70,6 +70,7 @@ import {
 import { resolveWithinRoots, safeWriteFile } from '../safety/pathPolicy';
 import { getMcpManager } from '../mcp/mcpManager';
 import { READ_ONLY_TOOLS } from '../tools/toolAccess';
+import { planModeRefusal, runAgentLoop, stepLimitReply } from '../agent/agentLoop';
 import { formatPrice, getCachedCatalog, getCatalog, getMaxOutputTokens, shortModelName } from '../api/modelCatalog';
 
 export const SECRET_KEY = 'rizo.openRouterApiKey';
@@ -83,24 +84,6 @@ const LAST_DELETED_THREAD_KEY = 'rizo.lastDeletedThread';
 // Cheapest available model — summarizing old history is internal
 // housekeeping, not a user-facing reply, so it shouldn't use the
 // thread's own (possibly expensive) model.
-
-
-
-
-
-function emptyUsage(): Usage {
-  return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-}
-
-function isParseableJson(text: string): boolean {
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 
 
 export class ChatPanel {
@@ -891,89 +874,52 @@ export class ChatPanel {
       const mcp = getMcpManager(this.context);
       if (!planMode && mcp.hasServers()) enabledTools.push(...(await mcp.toolDefinitions()));
 
-      let answeredBy = '';
-      // Kept short and explicit — this string gets persisted and replayed
-      // as this turn's reply in every future turn's history, so a vague
-      // placeholder would misinform later turns.
       // No step limit by default: a turn runs until the model answers
       // without calling a tool, or the user presses Stop. Users who want a
       // cap set rizo.limits.maxStepsPerTurn (0 = no limit).
       const limits = vscode.workspace.getConfiguration('rizo.limits');
       const maxSteps = Math.max(0, Math.floor(Number(limits.get<number>('maxStepsPerTurn', 0)) || 0));
       const maxOutputTokens = Math.max(0, Math.floor(Number(limits.get<number>('maxOutputTokens', 0)) || 0));
-      let finalReply = `I stopped after ${maxSteps} steps (your rizo.limits.maxStepsPerTurn setting). Say 'continue' and I'll pick back up.`;
-      const totalUsage = emptyUsage();
-      let allCostsReported = true;
-
-      // Struggle evidence for auto-escalation below — three cheap,
-      // deterministic signals, no extra model call:
-      //   - completedNormally: false only if the loop hits the iteration
-      //     cap without a tool-call-free reply.
-      //   - maxConsecutiveToolErrors: the model gives up and answers anyway
-      //     after repeatedly hitting the same broken approach.
-      //   - madeToolCallThisTurn/madeMutatingCallThisTurn: feed a
-      //     cross-turn check (below) — a turn that only reads looks fine
-      //     alone, but re-checking the same broken file turn after turn,
-      //     never fixing it, is what neither single-turn signal catches.
-      let completedNormally = false;
-      let consecutiveToolErrors = 0;
-      let maxConsecutiveToolErrors = 0;
-      let madeToolCallThisTurn = false;
-      let madeMutatingCallThisTurn = false;
 
       // Sent after Smart Starting Variant resolves model, so the bubble
       // never shows a value that turns out wrong.
       this.post({ type: 'turnModel', turnId, model });
 
-      for (let step = 0; maxSteps === 0 || step < maxSteps; step++) {
-        if (signal.aborted) break;
-
-        const { model: usedModel, message, usage, finishReason } = await this.callModel(apiKey, provider, model, taskType, messages, hasImage, enabledTools, {
-          signal,
-          // Dropped for a variant that doesn't support it rather than sent
-          // and possibly rejected; callWithFallback never forwards it
-          // regardless.
-          reasoningEffort: supportsReasoning(provider, model, catalog) ? effort : undefined,
-          // Each model's full maximum reply length (or the user's cap).
-          maxTokens: maxOutputTokens || undefined,
-          maxTokensFor: (m) => getMaxOutputTokens(m),
-          onDelta: (chunk) => this.post({ type: 'textDelta', turnId, text: chunk }),
-          // Clears partial streamed text before the next model's attempt,
-          // so the two don't visually run together.
-          onRestart: () => this.post({ type: 'textReset', turnId }),
-        });
-        answeredBy = usedModel;
-        totalUsage.promptTokens += usage.promptTokens;
-        totalUsage.completionTokens += usage.completionTokens;
-        totalUsage.totalTokens += usage.totalTokens;
-        // The exact cost, but only if every request in the turn reported one.
-        if (usage.cost === undefined) allCostsReported = false;
-        else totalUsage.cost = (totalUsage.cost ?? 0) + usage.cost;
-        // Running total — a multi-tool-call turn makes several round-trips.
-        this.post({ type: 'turnUsage', turnId, totalTokens: totalUsage.totalTokens });
-
-        if (!message.tool_calls || message.tool_calls.length === 0) {
-          finalReply = message.content || '';
-          completedNormally = true;
-          break;
-        }
-
-        // Record the assistant's tool-call turn before executing anything,
-        // so history stays valid even if a tool call throws.
-        messages.push({ role: 'assistant', content: message.content, tool_calls: message.tool_calls });
-
-        // Cancellation only stops the next call from starting — a call
-        // already in flight still runs to completion.
-        for (const toolCall of message.tool_calls) {
-          if (signal.aborted) break;
-          madeToolCallThisTurn = true;
-          if (toolCall.function.name === 'write_file' || toolCall.function.name === 'edit_file') {
-            madeMutatingCallThisTurn = true;
-          }
+      // The step loop itself lives in agent/agentLoop.ts; this supplies the
+      // model, the tools and what the chat view shows along the way.
+      const loop = await runAgentLoop({
+        messages,
+        maxSteps,
+        signal,
+        callModel: (msgs) =>
+          this.callModel(apiKey, provider, model, taskType, msgs, hasImage, enabledTools, {
+            signal,
+            // Dropped for a variant that doesn't support it rather than sent
+            // and possibly rejected; callWithFallback never forwards it
+            // regardless.
+            reasoningEffort: supportsReasoning(provider, model, catalog) ? effort : undefined,
+            // Each model's full maximum reply length (or the user's cap).
+            maxTokens: maxOutputTokens || undefined,
+            maxTokensFor: (m) => getMaxOutputTokens(m),
+            onDelta: (chunk) => this.post({ type: 'textDelta', turnId, text: chunk }),
+            // Clears partial streamed text before the next model's attempt,
+            // so the two don't visually run together.
+            onRestart: () => this.post({ type: 'textReset', turnId }),
+          }),
+        refuseTool: (name) => (planMode && !READ_ONLY_TOOLS.has(name) ? planModeRefusal(name) : undefined),
+        runTool: (toolCall) =>
+          mcp.isMcpTool(toolCall.function.name)
+            ? mcp.callTool(toolCall.function.name, toolCall.function.arguments, signal)
+            : executeTool(this.context, toolCall.function.name, toolCall.function.arguments, extraRoots, threadId, signal, (p) =>
+                checkpoint.record(p),
+              ),
+        // Running total: a multi-tool-call turn makes several round-trips.
+        onUsage: (total) => this.post({ type: 'turnUsage', turnId, totalTokens: total.totalTokens }),
+        onToolStart: (toolCall) => {
           const summary = summarizeToolCall(toolCall.function.name, toolCall.function.arguments, extraRoots);
           // summary.title is already the extracted (or best-effort
-          // recovered) path for these three tools — reusing it here
-          // instead of re-parsing toolCall.function.arguments ourselves.
+          // recovered) path for these three tools, so it's reused here
+          // instead of re-parsing toolCall.function.arguments.
           if (
             (toolCall.function.name === 'read_file' || toolCall.function.name === 'write_file' || toolCall.function.name === 'edit_file') &&
             summary.title &&
@@ -992,38 +938,32 @@ export class ChatPanel {
             diffNew: summary.diffNew,
             isNewFile: summary.isNewFile,
           });
-          // A cut-off response (finish_reason 'length') whose last tool
-          // call fails to parse isn't a formatting mistake — it's too big
-          // for one call. Skips the generic parse error and gives guidance
-          // the model can act on.
-          const isLastCall = toolCall === message.tool_calls[message.tool_calls.length - 1];
-          const looksTruncated =
-            finishReason === 'length' &&
-            isLastCall &&
-            (toolCall.function.name === 'write_file' || toolCall.function.name === 'edit_file') &&
-            !isParseableJson(toolCall.function.arguments);
-          const result = looksTruncated
-            ? `Error: this ${toolCall.function.name} call was cut off before finishing: it hit the response size limit partway through the content, not a formatting mistake. The file is too large for one call. Split it: call ${toolCall.function.name} now with a smaller amount of content (e.g. a skeleton, or just the first section), then use edit_file in a follow-up call to add the rest in pieces.`
-            : planMode && !READ_ONLY_TOOLS.has(toolCall.function.name)
-              ? `Error: plan mode is on, so ${toolCall.function.name} isn't available. Finish the plan; the user will run it.`
-              : mcp.isMcpTool(toolCall.function.name)
-                ? await mcp.callTool(toolCall.function.name, toolCall.function.arguments, signal)
-                : await executeTool(this.context, toolCall.function.name, toolCall.function.arguments, extraRoots, threadId, signal, (p) =>
-                    checkpoint.record(p),
-                  );
-          const toolOk = !result.startsWith('Error:');
-          this.post({
-            type: 'toolEnd',
-            turnId,
-            callId: toolCall.id,
-            ok: toolOk,
-            resultDetail: summarizeToolResult(result),
-          });
-          messages.push({ role: 'tool', tool_call_id: toolCall.id, content: result });
-          consecutiveToolErrors = toolOk ? 0 : consecutiveToolErrors + 1;
-          maxConsecutiveToolErrors = Math.max(maxConsecutiveToolErrors, consecutiveToolErrors);
-        }
-      }
+        },
+        onToolEnd: (toolCall, ok, result) =>
+          this.post({ type: 'toolEnd', turnId, callId: toolCall.id, ok, resultDetail: summarizeToolResult(result) }),
+      });
+
+      // Kept short and explicit: this string gets persisted and replayed
+      // as this turn's reply in every future turn's history, so a vague
+      // placeholder would misinform later turns.
+      const finalReply = loop.reply ?? stepLimitReply(maxSteps);
+      const answeredBy = loop.answeredBy;
+      const totalUsage = loop.usage;
+      const allCostsReported = loop.allCostsReported;
+      // Struggle evidence for auto-escalation below: three cheap,
+      // deterministic signals, no extra model call:
+      //   - completedNormally: false only if the loop hits the step limit
+      //     without a tool-call-free reply.
+      //   - maxConsecutiveToolErrors: the model gives up and answers anyway
+      //     after repeatedly hitting the same broken approach.
+      //   - madeToolCallThisTurn/madeMutatingCallThisTurn: feed a
+      //     cross-turn check (below): a turn that only reads looks fine
+      //     alone, but re-checking the same broken file turn after turn,
+      //     never fixing it, is what neither single-turn signal catches.
+      const completedNormally = loop.completedNormally;
+      const maxConsecutiveToolErrors = loop.maxConsecutiveToolErrors;
+      const madeToolCallThisTurn = loop.madeToolCall;
+      const madeMutatingCallThisTurn = loop.madeMutatingCall;
 
       // Stopped: the chat view already shows "Stopped.". Nothing is saved,
       // so a half-finished turn isn't replayed to the model as if it

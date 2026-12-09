@@ -51,7 +51,7 @@
         <a class="btn btn-dark" href="#start">Get started</a>
         <a class="btn btn-line" href="https://github.com/chaitanyaaggarwal9/rizolang" data-event="github_click" data-label="lang_hero">View on GitHub</a>
       </div>
-      <div class="meta-line"><span>Open source (Apache 2.0)</span><span>On npm as <code>rizolang</code></span><span>Version 0.6.0</span></div>
+      <div class="meta-line"><span>Open source (Apache 2.0)</span><span>On npm as <code>rizolang</code></span><span>Version 0.7.0</span></div>
     </div>
 <pre class="code" aria-label="Example Rizo Lang file, from examples/blog.rz"><span class="code-file">blog.rz (excerpt)</span><span class="k">auth</span> User <span class="k">by</span> email <span class="k">roles</span> admin, editor
 
@@ -222,27 +222,27 @@ RIZO_PUBLIC_URL=http://localhost:3000 RIZO_EMAIL_DEV=1 node server.ts</pre>
 <section aria-labelledby="next-title">
   <div class="wrap">
     <div class="section-head">
-      <h2 id="next-title" class="h2">New in 0.6.0</h2>
-      <p>Everyday app features: search and filters, an account page, one command to run your app locally, and the basics for deploying it.</p>
+      <h2 id="next-title" class="h2">New in 0.7.0</h2>
+      <p>Linked records, site branding, built-in admin pages and file uploads, plus <code>rizolang check</code> to check a file without writing anything.</p>
     </div>
     <div class="grid-2 u-start">
-<pre class="code"><span class="code-file">shop.rz (from the 0.6.0 release notes)</span><span class="k">model</span> Product {
-  name: <span class="t">Text</span> <span class="k">max</span> 100
-  priceCents: <span class="t">Number</span> <span class="k">min</span> 0
-  launched: <span class="t">Date</span>
+<pre class="code"><span class="code-file">blog.rz (excerpt)</span><span class="k">site</span> "Rizo Blog" <span class="k">color</span> teal
+
+<span class="k">model</span> Post {
+  author: User
+  title: <span class="t">Text</span> <span class="k">min</span> 1 <span class="k">max</span> 200
+  image: <span class="t">File</span> <span class="k">image</span> <span class="k">max</span> 5mb <span class="k">optional</span>
 }
 
-<span class="k">api</span> GET /api/products -&gt; <span class="k">list</span> Product.public {
+<span class="k">api</span> GET /api/posts -&gt; <span class="k">list</span> Post.public <span class="k">with</span> author {
   <span class="k">public</span>
-  <span class="k">return</span> db.Product.list(name <span class="k">contains</span> ?q,
-    priceCents &gt;= ?min, priceCents &lt;= ?max,
-    <span class="k">order</span> priceCents)
+  <span class="k">return</span> db.Post.list(<span class="k">order</span> title, <span class="k">limit</span> 20)
 }</pre>
       <div>
-        <div class="row u-flush-row"><h3>Search and filters</h3><p>List filters can use <code>!=</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code> and case-insensitive <code>contains</code>. <code>?name</code> is an optional query parameter, so <code>/api/products?q=mug&amp;min=1000</code> just works and a filter left out is skipped. Values never become part of the SQL.</p></div>
-        <div class="row"><h3>Account page</h3><p><code>/account</code> lets people edit their profile, change their password, and change their login email, confirmed by a link to the new address. The old address is told about the change.</p></div>
-        <div class="row"><h3><code>rizolang dev</code></h3><p>One command builds, migrates and runs your app on <code>localhost:3000</code>. Save the file and it restarts; a mistake shows its fix while the app keeps running.</p></div>
-        <div class="row"><h3>Ready to deploy</h3><p>A <code>/_rizo/health</code> check for hosting platforms, graceful shutdown on redeploy, and a generated <code>Dockerfile</code>: Node.js 24 on Alpine, a non-root user and a built-in health check.</p></div>
+        <div class="row u-flush-row"><h3>Linked records</h3><p><code>with author</code> returns each linked record's public fields along with the post, still in one query. Pages show the author's name instead of an id, and private fields are never included.</p></div>
+        <div class="row"><h3>Site branding</h3><p>One <code>site</code> line sets the app's name, an accent color tuned for light and dark mode, and a PNG, JPEG or WebP logo. SVG is refused because it can contain scripts.</p></div>
+        <div class="row"><h3>Admin pages</h3><p>Apps with roles get <code>/admin</code> pages for admins: search records, delete them and assign roles. Private fields are never shown, and every deletion is logged.</p></div>
+        <div class="row"><h3>File uploads</h3><p>A <code>File</code> field holds an image or a PDF, up to 10 MB, on disk or in S3-compatible storage. The type is read from the content, and GPS data is removed from photos.</p></div>
       </div>
     </div>
   </div>
@@ -263,6 +263,7 @@ RIZO_PUBLIC_URL=http://localhost:3000 RIZO_EMAIL_DEV=1 node server.ts</pre>
       <table>
         <thead><tr><th scope="col">Version</th><th scope="col">Date</th><th scope="col">Highlights</th></tr></thead>
         <tbody>
+          <tr><td>0.7.0</td><td>Nov 23, 2026</td><td>Linked records with <code>with</code>, site branding, built-in admin pages, file uploads and <code>rizolang check</code></td></tr>
           <tr><td>0.6.0</td><td>Nov 22, 2026</td><td>Search and list filters, the account page, <code>rizolang dev</code>, health checks, graceful shutdown and a generated Dockerfile</td></tr>
           <tr><td>0.5.0</td><td>Nov 21, 2026</td><td>Hardening, passkeys and email confirmation, encrypted fields, API tokens, OpenAPI, <code>audit</code> and privacy rules</td></tr>
           <tr><td>0.4.0</td><td>Nov 21, 2026</td><td>Pages, forms, delete buttons, and built-in login and signup pages</td></tr>

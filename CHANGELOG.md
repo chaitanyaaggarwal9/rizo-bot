@@ -9,6 +9,52 @@ an honest gap. Everything before this point lives in git history instead.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-08
+
+Team mode: a supervisor plans the work, specialist agents carry it out
+and review it, and a release gate checks the result before you decide.
+
+### Added
+- **Team mode.** The composer's mode button now cycles **Act**, **Plan**
+  and **Team**. In Team mode an AI Engineering Supervisor splits your
+  request into at most 12 tasks for specialist agents: software
+  architecture, backend, frontend, database, QA, DevSecOps, code review,
+  cybersecurity, AI safety and privacy, product, and Malware Protection.
+  Agents that write files run one at a time; read-only agents run up to
+  four at once. The chat shows the plan as a board of agent cards
+  that update as each agent works.
+- **Mandatory reviews.** Every plan gets a Malware Protection review
+  and a Cybersecurity review of every change. Rizo adds them when the
+  supervisor leaves them out, they wait until every writer has finished,
+  and if either doesn't finish the gate says BLOCKED.
+- **Release gate.** After a team run that changed files, Rizo scans every
+  changed file for dangerous patterns, runs your project's checks from
+  `.rizo/gate.json` (after you allow them), and asks an Independent
+  Verification agent to check the evidence. The result is one verdict:
+  **BLOCKED** (red), **CONDITIONAL** (amber) or **READY FOR HUMAN
+  APPROVAL** (green). Fixed rules can only make the verdict stricter,
+  and even the best verdict leaves the release to you.
+- **`rizo.limits.maxTeamCostUsd`** (default `2`): once a team run has
+  spent this much, no new agent starts.
+- **`.rizo/team.json`**: a project can give the writer agents more
+  places to write, for repositories whose layout the built-in paths
+  don't fit (code in a subfolder, a `runtime/` folder, docs). Rizo shows
+  the added paths and asks before using each version of the file. Used
+  only with one workspace folder open; each pattern must start with a
+  named folder or file.
+
+### Security
+- Each agent's file edits are limited to its own paths in the
+  workspace folders, never protected or secret files, and the path is
+  checked again on the exact file after you approve the change. Commands
+  can change any file, so every agent command asks you (below).
+- Every command an agent wants to run asks you and names the agent, even
+  with **Always Allow** on or a matching `autoApproveCommandPatterns`
+  entry.
+- The project's checks never run while the scan has a finding, a changed
+  file could not be scanned, or Malware Protection has not finished or
+  flagged a file, because the checks run code the team just wrote.
+
 ## [0.7.1] - 2026-11-22
 
 ### Changed

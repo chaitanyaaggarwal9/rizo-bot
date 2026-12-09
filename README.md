@@ -49,6 +49,7 @@ Chat with Claude, OpenAI, Gemini, Grok, DeepSeek, Qwen, Kimi, Mistral, Z.ai GLM 
 | **Search without approvals** | `search_files` (grep), `find_files` (glob) and `list_directory` stay inside the workspace, skip ignored and secret files, and need no approval. |
 | **Code navigation** | `find_definition`, `find_references` and `call_hierarchy` use the workspace's language server, the same engine as Go to Definition. |
 | **Plan mode** | Switch the composer to **Plan** and Rizo only reads and investigates, then proposes a plan. **Run this plan** carries it out. |
+| **Team mode** | A supervisor plans the work for specialist agents (backend, frontend, QA, security, Malware Protection and more), every plan includes a malware and a security review, and a release gate gives one verdict: BLOCKED, CONDITIONAL or READY FOR HUMAN APPROVAL. You decide whether to release. |
 | **Undo a reply** | A reply that changed files gets an **Undo changes** button that restores them, and warns if you edited them since. |
 | **MCP servers** | Use tools from Model Context Protocol servers (local or remote) that you configure. Every call asks first. |
 | **Inline edit** | Select code, press `Cmd+Alt+K` (`Ctrl+Alt+K`), describe the change, then keep or undo it. |
@@ -88,6 +89,7 @@ Rizo runs code and edits files on your machine, so it is built to need your cons
 - **Boundaries.** Tools stay inside your workspace folders. Other folders need your explicit grant, and symlinks can't be used to escape.
 - **Secrets.** `.env` files and keys need approval to read and are never searched or autocompleted. Credential environment variables are withheld from commands and MCP servers. Secrets in command and tool output are redacted.
 - **Untrusted content.** Project notes need your approval for each version. MCP results and repository text are marked as untrusted for the model.
+- **Agent team.** Each agent's file edits are limited to its own paths, every command an agent runs asks you by name (a command can change any file), and the project's checks in `.rizo/gate.json` run only after you allow that exact file.
 - **Supply chain.** Pinned dependencies with install scripts disabled, SHA-pinned GitHub Actions, CodeQL, dependency review, a malware scan, and Marketplace publishing through OIDC with no stored token.
 
 Details are in [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
@@ -96,8 +98,8 @@ Details are in [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md). To report a vul
 
 Rizo is in active development. Released versions are on the Marketplace, and unreleased changes are in [CHANGELOG.md](CHANGELOG.md).
 
-- **Done:** BYOK chat across 10 providers plus Azure and Bedrock, agent tools, plan mode, undo, MCP, inline edit, autocomplete, Rizo Lang support, and repository hardening.
-- **Released:** 0.7.1 on the Marketplace (Bedrock replies stream). 0.7.0 added [Rizo Lang](https://github.com/chaitanyaaggarwal9/rizolang) support: syntax highlighting, the spec as a built-in skill, and compiler checks in the editor and for the model.
+- **Done:** BYOK chat across 10 providers plus Azure and Bedrock, agent tools, plan mode, undo, MCP, inline edit, autocomplete, Rizo Lang support, Team mode with a release gate, and repository hardening.
+- **Released:** 0.8.0 adds Team mode: a supervisor, specialist agents, mandatory malware and security reviews, and a release gate. 0.7.1 made Bedrock replies stream. 0.7.0 added [Rizo Lang](https://github.com/chaitanyaaggarwal9/rizolang) support.
 
 ## Project structure
 
@@ -107,6 +109,7 @@ Rizo is in active development. Released versions are on the Marketplace, and unr
 │   ├── src/               TypeScript source, tests next to each module (*.test.ts)
 │   ├── media/             Chat view: chat.html, chat.css, chat.js
 │   ├── skills/            Bundled engineering guidance (Markdown)
+│   ├── agents/            Team mode agents: one folder each (agent.json + prompt.md)
 │   ├── README.md          Marketplace page
 │   └── ONBOARDING.md      User guide
 ├── website/               rizobot.com (static, deployed by Vercel)

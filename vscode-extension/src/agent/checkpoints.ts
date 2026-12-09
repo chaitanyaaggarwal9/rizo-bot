@@ -77,6 +77,12 @@ export class TurnCheckpoint {
     return this.files.size === 0;
   }
 
+  // The real paths of the files this reply changed so far (the release
+  // gate scans them).
+  get paths(): string[] {
+    return [...this.files.keys()];
+  }
+
   // Call when the reply ends: remembers what each file looked like
   // afterwards, so an undo can warn about edits made since.
   finish(): CheckpointData {

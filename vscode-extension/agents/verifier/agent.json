@@ -1,0 +1,12 @@
+{
+  "id": "verifier",
+  "name": "Independent Verification",
+  "summary": "Rechecks every claim against the evidence and gives one release verdict.",
+  "kind": "verifier",
+  "access": "read",
+  "modelTier": "strong",
+  "skills": ["code-review-discipline.md", "test-discipline.md", "security-hygiene.md"],
+  "tools": ["read_file", "search_files", "find_files", "list_directory", "find_definition", "find_references", "call_hierarchy", "rizolang_check"],
+  "writePaths": [],
+  "output": { "summary": "string", "verdict": "enum:BLOCKED|CONDITIONAL|READY_FOR_HUMAN_APPROVAL", "findings": "object[]", "evidenceChecked": "object[]", "conditions": "string[]", "notTested": "string[]" }
+}

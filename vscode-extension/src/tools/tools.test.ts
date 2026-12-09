@@ -6,7 +6,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { executeTool, findSymbolPosition } from './tools';
+import * as vscode from 'vscode';
+import { executeTool, findSymbolPosition, runCheckCommand } from './tools';
 import { createThread, saveThreadMessages } from '../storage/threadStore';
 
 // The find_definition/find_references/call_hierarchy tools themselves
@@ -139,4 +140,96 @@ describe('search_past_work', () => {
     const noMatch = await executeTool(context, 'search_past_work', JSON.stringify({ path: 'src/configuration.ts' }), []);
     expect(noMatch).toContain('No record');
   });
+});
+
+describe('commands from the agent team', () => {
+  // Every workspaceState flag on, so "Always Allow (this project)" is on.
+  const alwaysAllowContext = { workspaceState: { get: () => true, update: async () => {} } } as any;
+  const original = vscode.window.showInformationMessage;
+  let asked: string[] = [];
+  beforeEach(() => {
+    asked = [];
+    (vscode.window as any).showInformationMessage = async (message: string) => {
+      asked.push(message);
+      return undefined; // dialog dismissed
+    };
+  });
+  afterEach(() => {
+    (vscode.window as any).showInformationMessage = original;
+  });
+
+  it('always ask, naming the agent, even with Always Allow on', async () => {
+    const result = await executeTool(alwaysAllowContext, 'run_command', JSON.stringify({ command: 'echo hi' }), [], undefined, undefined, undefined, 'QA Engineer');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('The QA Engineer agent wants to run this command');
+    expect(asked[0]).toContain('echo hi');
+    expect(result).toBe('User rejected running this command. Do not retry without asking why.');
+  });
+
+  it('show the hard-to-reverse warning first, naming the agent', async () => {
+    const warned: string[] = [];
+    const originalWarning = vscode.window.showWarningMessage;
+    (vscode.window as any).showWarningMessage = async (message: string) => {
+      warned.push(message);
+      return undefined;
+    };
+    try {
+      const result = await executeTool(alwaysAllowContext, 'run_command', JSON.stringify({ command: 'git reset --hard HEAD~3' }), [], undefined, undefined, undefined, 'Backend Engineer');
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).toContain('The Backend Engineer agent wants to run a command that is hard to reverse');
+      expect(asked).toEqual([]);
+      expect(result).toBe('User rejected running this command. Do not retry without asking why.');
+    } finally {
+      (vscode.window as any).showWarningMessage = originalWarning;
+    }
+  });
+
+  it('while a normal chat command with Always Allow on does not ask', async () => {
+    await executeTool(alwaysAllowContext, 'run_command', JSON.stringify({ command: 'echo hi' }), []);
+    expect(asked).toEqual([]);
+  });
+});
+
+describe('runCheckCommand (release-gate checks)', () => {
+  let dir: string;
+  const originalFolders = vscode.workspace.workspaceFolders;
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rizo-check-')));
+    (vscode.workspace as any).workspaceFolders = [{ uri: { fsPath: dir } }];
+  });
+  afterEach(() => {
+    (vscode.workspace as any).workspaceFolders = originalFolders;
+    delete process.env.RIZO_TEST_API_KEY;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('runs in the workspace folder and reports the exit code and output', async () => {
+    const r = await runCheckCommand('pwd; echo oops 1>&2; exit 3', 10);
+    expect(r.exitCode).toBe(3);
+    expect(r.output).toContain(dir);
+    expect(r.output).toContain('oops');
+    expect(r.timedOut).toBeUndefined();
+    expect(r.stopped).toBeUndefined();
+  });
+
+  it('keeps secret environment variables from the check', async () => {
+    process.env.RIZO_TEST_API_KEY = 'not-for-checks';
+    const r = await runCheckCommand('echo "[${RIZO_TEST_API_KEY:-unset}]"', 10);
+    expect(r.exitCode).toBe(0);
+    expect(r.output).toContain('[unset]');
+  });
+
+  it('ends a check that runs past its own timeout', async () => {
+    const r = await runCheckCommand('sleep 20', 1);
+    expect(r.timedOut).toBe(true);
+    expect(r.exitCode).not.toBe(0);
+  }, 10_000);
+
+  it('ends a check on Stop', async () => {
+    const ac = new AbortController();
+    const p = runCheckCommand('sleep 20', 30, ac.signal);
+    setTimeout(() => ac.abort(), 200);
+    const r = await p;
+    expect(r.stopped).toBe(true);
+  }, 10_000);
 });

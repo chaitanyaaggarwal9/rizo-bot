@@ -1,0 +1,21 @@
+{
+  "writePaths": {
+    "backend": [
+      "vscode-extension/src/**"
+    ],
+    "frontend": [
+      "vscode-extension/media/**"
+    ],
+    "qa": [
+      "vscode-extension/test/**",
+      "website/test/**"
+    ],
+    "architect": [
+      "docs/**",
+      "README.md",
+      "CHANGELOG.md",
+      "vscode-extension/README.md",
+      "vscode-extension/ONBOARDING.md"
+    ]
+  }
+}

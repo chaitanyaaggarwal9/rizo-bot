@@ -1,0 +1,12 @@
+{
+  "id": "qa",
+  "name": "Quality Assurance",
+  "summary": "Writes and runs a test for every acceptance criterion, plus regression tests.",
+  "kind": "specialist",
+  "access": "write",
+  "modelTier": "standard",
+  "skills": ["test-discipline.md", "debugging-discipline.md"],
+  "tools": ["read_file", "search_files", "find_files", "list_directory", "find_definition", "find_references", "call_hierarchy", "write_file", "edit_file", "run_command"],
+  "writePaths": ["test/**", "tests/**", "e2e/**", "**/*.test.ts", "**/*.test.js", "**/*.spec.ts"],
+  "output": { "summary": "string", "changedFiles": "string[]", "testsRun": "object[]", "criteriaWithoutTests": "string[]", "notTested": "string[]" }
+}

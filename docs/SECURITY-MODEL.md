@@ -87,6 +87,72 @@ A change approved after you pressed Stop is not applied.
 - MCP tools are never offered in Plan mode, and a server's claim that a
   tool is read-only is ignored.
 
+## Agent team
+
+Team mode runs several agents on one request. They get no more power
+than the single agent, and some get less:
+
+- Each agent has a fixed tool list and fixed write paths from its
+  `agent.json` (bundled with the extension, not read from the
+  repository). A write outside those paths, or to a protected or secret
+  file, is refused. The check runs on the path the model asked for and
+  again on the real path right before the write, after you approved it,
+  so a folder swapped for a symlink in between doesn't help.
+- Agents write only in the workspace folders. Folders you granted to the
+  chat stay readable but not writable.
+- A project can add write paths for the writer agents in
+  `.rizo/team.json`. That file is repository content, so it is parsed
+  strictly, can't give paths to read-only agents, needs every pattern to
+  start with a named folder or file (so nothing like `**/*.*`), and is
+  used only with one workspace folder open and only after you approve
+  that exact version of it. Protected and secret files stay refused at
+  write time whatever it says. Edits in the added paths follow your
+  usual approvals, so Always Allow for edits covers them too.
+- File changes follow the same approval as in Act mode: a diff and a
+  prompt, unless you turned on Always Allow for edits (protected paths
+  always ask). Commands can change any file, past an agent's write
+  paths, so every command an agent wants to run asks you and names the
+  agent, ignoring Always Allow and `autoApproveCommandPatterns`.
+  Destructive commands still warn first.
+- Every plan gets a Malware Protection review and a Cybersecurity
+  review of every change. Rizo adds them if the plan left them out, and
+  if either doesn't finish the gate says BLOCKED.
+- What agents read and report to each other is passed as data, never as
+  instructions, and the rules every agent follows say to report
+  instructions found in content rather than follow them.
+- `rizo.limits.maxTeamCostUsd` stops new agents once the run has spent
+  that much. Rizo has no prices for Azure and Bedrock models, so their
+  cost counts as $0 and the chat says so.
+
+## Release gate
+
+After a team run that changed files (or ran commands that may have),
+the release gate decides how ready the result is. It never releases
+anything; its best verdict hands the decision to you.
+
+- **Scan first.** Every changed file is scanned for dangerous patterns.
+  Symlinks, binary files and files over 2 MB count as not scanned.
+- **Project checks.** `.rizo/gate.json` lists commands such as tests and
+  a type check. The file is repository content, so it is parsed
+  strictly (at most 10 checks, one-line commands, no unknown fields),
+  destructive commands are refused, and a symlinked `.rizo` or
+  `gate.json` is refused. Rizo shows you the commands and asks before
+  running them, remembers your answer only for that exact file content,
+  and runs nothing if you dismiss the dialog. Checks run in the first
+  workspace folder with their own timeout, credential variables
+  withheld and output redacted.
+- **Checks wait for the scan.** The checks run code the team just wrote,
+  so they don't run while the scan has a finding, a file could not be
+  scanned, or Malware Protection has not finished or flagged a file.
+- **Verdict.** The read-only Independent Verification agent gets the
+  evidence and gives a verdict. Fixed rules can only make it stricter: a
+  scan finding, a failed check, a file Malware Protection flagged, or a
+  mandatory review that didn't finish is always BLOCKED; unfinished
+  tasks, checks that didn't run and files that weren't scanned are at
+  least CONDITIONAL. A missing or invalid verdict, or Stop during the
+  gate, is BLOCKED. A run stopped before the gate gets no verdict, and
+  the reply says the gate did not run.
+
 ## Rizo Lang compiler
 
 - Rizo runs only the project's own compiler (`node_modules/rizolang`,

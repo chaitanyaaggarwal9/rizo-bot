@@ -5,12 +5,18 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { callOpenRouter, callWithFallback, CallOptions, ChatMessage, ContentPart, Usage } from '../api/openrouter';
+import { callOpenRouter, callWithFallback, CallOptions, ChatMessage, ContentPart, ToolCall, Usage } from '../api/openrouter';
 import { detectTaskType, TaskType } from '../routing/modelRouter';
 import { freeChainForTaskType } from '../models/freeModels';
 import { loadSkillsContent } from '../prompt/skillsLoader';
 import { mentionsRizoLang } from '../prompt/skillKeywords';
-import { ToolDefinition, TOOLS, executeTool, summarizeToolCall, summarizeToolResult } from '../tools/tools';
+import { ToolDefinition, TOOLS, executeTool, runCheckCommand, summarizeToolCall, summarizeToolResult, toolRoots } from '../tools/tools';
+import { AgentDefinition, listSkillFiles, loadAgentDefinitions, validateTeam } from '../team/agentDefinition';
+import { addUsage, runTeam, TeamRunResult } from '../team/teamRun';
+import { GateFileState, GateResult, parseGateFile, runGate } from '../team/gate';
+import { readChangedFile, readGateFile, readRizoFile } from '../team/gateFiles';
+import { MAX_TEAM_FILE_BYTES, parseTeamFile, withExtraWritePaths } from '../team/teamFile';
+import { DEFAULT_MAX_TEAM_COST_USD, makeAgentRunner, summarizeTeamRun, teamBackground, teamEventForView } from '../team/teamSession';
 import { expandSlashCommand } from '../prompt/slashCommands';
 import { loadProjectInstructions, projectInstructionsPath } from '../prompt/projectInstructions';
 import {
@@ -51,7 +57,7 @@ import {
   sumThreadCost,
 } from '../storage/threadStore';
 import { frameProjectNotes, isValidThreadId } from '../safety/permissions';
-import { approvedProjectNotes, getFolderGrants, requestFolderGrants } from './trustPrompts';
+import { approvedGateChecks, approvedProjectNotes, approvedTeamPaths, getFolderGrants, requestFolderGrants } from './trustPrompts';
 import { connectedProviderCatalog, getConnectedProvider } from './connectedProviders';
 import { buildChatHtml, openRouterProviderCatalog } from './webviewHtml';
 import { IncomingAttachment, isIncomingAttachment, readAttachmentFile, gitignoreExcludeGlobs } from '../agent/attachments';
@@ -69,16 +75,16 @@ import {
 } from '../agent/checkpoints';
 import { resolveWithinRoots, safeWriteFile } from '../safety/pathPolicy';
 import { getMcpManager } from '../mcp/mcpManager';
+import { READ_ONLY_TOOLS, writeNotApplied } from '../tools/toolAccess';
+import { AgentLoopResult, planModeRefusal, runAgentLoop, stepLimitReply } from '../agent/agentLoop';
+import type { AgentRunResult, RunAgentOptions } from '../team/runAgent';
 import { formatPrice, getCachedCatalog, getCatalog, getMaxOutputTokens, shortModelName } from '../api/modelCatalog';
 
 export const SECRET_KEY = 'rizo.openRouterApiKey';
 
-type TurnMode = 'act' | 'plan';
-// Tools that only read: the only ones offered in plan mode.
-const READ_ONLY_TOOLS = new Set([
-  'read_file', 'search_files', 'find_files', 'list_directory', 'find_definition', 'find_references',
-  'call_hierarchy', 'search_past_work', 'update_plan', 'rizolang_check',
-]);
+// team: the agent team (team/) answers instead of one model.
+type TurnMode = 'act' | 'plan' | 'team';
+// Plan mode offers only the tools in READ_ONLY_TOOLS (tools/toolAccess.ts).
 // Holds one thread — the most recently deleted, cleared once restored.
 // Not a stack: only the last deletion is recoverable.
 const LAST_DELETED_THREAD_KEY = 'rizo.lastDeletedThread';
@@ -86,24 +92,6 @@ const LAST_DELETED_THREAD_KEY = 'rizo.lastDeletedThread';
 // Cheapest available model — summarizing old history is internal
 // housekeeping, not a user-facing reply, so it shouldn't use the
 // thread's own (possibly expensive) model.
-
-
-
-
-
-function emptyUsage(): Usage {
-  return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-}
-
-function isParseableJson(text: string): boolean {
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 
 
 export class ChatPanel {
@@ -206,7 +194,8 @@ export class ChatPanel {
             const attachments: IncomingAttachment[] = Array.isArray(message.attachments)
               ? message.attachments.filter(isIncomingAttachment)
               : [];
-            await this.handleSend(message.text, message.turnId, attachments, message.mode === 'plan' ? 'plan' : 'act');
+            const mode: TurnMode = message.mode === 'plan' || message.mode === 'team' ? message.mode : 'act';
+            await this.handleSend(message.text, message.turnId, attachments, mode);
             break;
           }
           case 'rewind':
@@ -683,6 +672,7 @@ export class ChatPanel {
     mode: TurnMode = 'act',
   ) {
     const planMode = mode === 'plan';
+    const teamMode = mode === 'team';
     // Snapshots of files before this reply changes them, for "Undo changes".
     const checkpoint = new TurnCheckpoint(threadId, turnId);
 
@@ -864,7 +854,14 @@ export class ChatPanel {
       const hasImage = messages.some(
         (m) => Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url'),
       );
-      if (hasImage) {
+      // Team agents get this turn's request as text (no history images);
+      // an image attached now would be dropped without anyone noticing,
+      // so it's refused instead.
+      if (teamMode && attachments.some((a) => a.type === 'image')) {
+        this.post({ type: 'error', turnId, error: 'Team mode works with text only. Remove the image, or send it in Act mode.' });
+        return;
+      }
+      if (hasImage && !teamMode) {
         if (!modelSupportsVision(provider, model, catalog)) {
           const info = catalog?.get(model);
           const label = findVariant(provider, model)?.label ?? (info ? shortModelName(info) : model);
@@ -894,139 +891,145 @@ export class ChatPanel {
       const mcp = getMcpManager(this.context);
       if (!planMode && mcp.hasServers()) enabledTools.push(...(await mcp.toolDefinitions()));
 
-      let answeredBy = '';
-      // Kept short and explicit — this string gets persisted and replayed
-      // as this turn's reply in every future turn's history, so a vague
-      // placeholder would misinform later turns.
       // No step limit by default: a turn runs until the model answers
       // without calling a tool, or the user presses Stop. Users who want a
       // cap set rizo.limits.maxStepsPerTurn (0 = no limit).
       const limits = vscode.workspace.getConfiguration('rizo.limits');
       const maxSteps = Math.max(0, Math.floor(Number(limits.get<number>('maxStepsPerTurn', 0)) || 0));
       const maxOutputTokens = Math.max(0, Math.floor(Number(limits.get<number>('maxOutputTokens', 0)) || 0));
-      let finalReply = `I stopped after ${maxSteps} steps (your rizo.limits.maxStepsPerTurn setting). Say 'continue' and I'll pick back up.`;
-      const totalUsage = emptyUsage();
-      let allCostsReported = true;
-
-      // Struggle evidence for auto-escalation below — three cheap,
-      // deterministic signals, no extra model call:
-      //   - completedNormally: false only if the loop hits the iteration
-      //     cap without a tool-call-free reply.
-      //   - maxConsecutiveToolErrors: the model gives up and answers anyway
-      //     after repeatedly hitting the same broken approach.
-      //   - madeToolCallThisTurn/madeMutatingCallThisTurn: feed a
-      //     cross-turn check (below) — a turn that only reads looks fine
-      //     alone, but re-checking the same broken file turn after turn,
-      //     never fixing it, is what neither single-turn signal catches.
-      let completedNormally = false;
-      let consecutiveToolErrors = 0;
-      let maxConsecutiveToolErrors = 0;
-      let madeToolCallThisTurn = false;
-      let madeMutatingCallThisTurn = false;
 
       // Sent after Smart Starting Variant resolves model, so the bubble
       // never shows a value that turns out wrong.
       this.post({ type: 'turnModel', turnId, model });
 
-      for (let step = 0; maxSteps === 0 || step < maxSteps; step++) {
-        if (signal.aborted) break;
-
-        const { model: usedModel, message, usage, finishReason } = await this.callModel(apiKey, provider, model, taskType, messages, hasImage, enabledTools, {
-          signal,
-          // Dropped for a variant that doesn't support it rather than sent
-          // and possibly rejected; callWithFallback never forwards it
-          // regardless.
-          reasoningEffort: supportsReasoning(provider, model, catalog) ? effort : undefined,
-          // Each model's full maximum reply length (or the user's cap).
-          maxTokens: maxOutputTokens || undefined,
-          maxTokensFor: (m) => getMaxOutputTokens(m),
-          onDelta: (chunk) => this.post({ type: 'textDelta', turnId, text: chunk }),
-          // Clears partial streamed text before the next model's attempt,
-          // so the two don't visually run together.
-          onRestart: () => this.post({ type: 'textReset', turnId }),
+      // Shared by both kinds of turn: the tool row the chat view shows, and
+      // the files this turn touched.
+      const showToolStart = (toolCall: ToolCall, callId: string, labelPrefix = '') => {
+        const summary = summarizeToolCall(toolCall.function.name, toolCall.function.arguments, extraRoots);
+        // summary.title is already the extracted (or best-effort
+        // recovered) path for these three tools, so it's reused here
+        // instead of re-parsing toolCall.function.arguments.
+        if (
+          (toolCall.function.name === 'read_file' || toolCall.function.name === 'write_file' || toolCall.function.name === 'edit_file') &&
+          summary.title &&
+          summary.title !== '(unknown path)'
+        ) {
+          touchedFilesThisTurn.add(summary.title);
+        }
+        this.post({
+          type: 'toolStart',
+          turnId,
+          callId,
+          label: labelPrefix + summary.label,
+          title: summary.title,
+          detail: summary.detail,
+          diffOld: summary.diffOld,
+          diffNew: summary.diffNew,
+          isNewFile: summary.isNewFile,
         });
-        answeredBy = usedModel;
-        totalUsage.promptTokens += usage.promptTokens;
-        totalUsage.completionTokens += usage.completionTokens;
-        totalUsage.totalTokens += usage.totalTokens;
-        // The exact cost, but only if every request in the turn reported one.
-        if (usage.cost === undefined) allCostsReported = false;
-        else totalUsage.cost = (totalUsage.cost ?? 0) + usage.cost;
-        // Running total — a multi-tool-call turn makes several round-trips.
-        this.post({ type: 'turnUsage', turnId, totalTokens: totalUsage.totalTokens });
+      };
 
-        if (!message.tool_calls || message.tool_calls.length === 0) {
-          finalReply = message.content || '';
-          completedNormally = true;
-          break;
-        }
-
-        // Record the assistant's tool-call turn before executing anything,
-        // so history stays valid even if a tool call throws.
-        messages.push({ role: 'assistant', content: message.content, tool_calls: message.tool_calls });
-
-        // Cancellation only stops the next call from starting — a call
-        // already in flight still runs to completion.
-        for (const toolCall of message.tool_calls) {
-          if (signal.aborted) break;
-          madeToolCallThisTurn = true;
-          if (toolCall.function.name === 'write_file' || toolCall.function.name === 'edit_file') {
-            madeMutatingCallThisTurn = true;
-          }
-          const summary = summarizeToolCall(toolCall.function.name, toolCall.function.arguments, extraRoots);
-          // summary.title is already the extracted (or best-effort
-          // recovered) path for these three tools — reusing it here
-          // instead of re-parsing toolCall.function.arguments ourselves.
-          if (
-            (toolCall.function.name === 'read_file' || toolCall.function.name === 'write_file' || toolCall.function.name === 'edit_file') &&
-            summary.title &&
-            summary.title !== '(unknown path)'
-          ) {
-            touchedFilesThisTurn.add(summary.title);
-          }
-          this.post({
-            type: 'toolStart',
+      // Team mode: the agent team (team/) works on the request instead of
+      // one model. Same model, key, tools, approvals and undo as a normal
+      // reply; see runTeamTurn.
+      const loop = teamMode
+        ? await this.runTeamTurn({
             turnId,
-            callId: toolCall.id,
-            label: summary.label,
-            title: summary.title,
-            detail: summary.detail,
-            diffOld: summary.diffOld,
-            diffNew: summary.diffNew,
-            isNewFile: summary.isNewFile,
-          });
-          // A cut-off response (finish_reason 'length') whose last tool
-          // call fails to parse isn't a formatting mistake — it's too big
-          // for one call. Skips the generic parse error and gives guidance
-          // the model can act on.
-          const isLastCall = toolCall === message.tool_calls[message.tool_calls.length - 1];
-          const looksTruncated =
-            finishReason === 'length' &&
-            isLastCall &&
-            (toolCall.function.name === 'write_file' || toolCall.function.name === 'edit_file') &&
-            !isParseableJson(toolCall.function.arguments);
-          const result = looksTruncated
-            ? `Error: this ${toolCall.function.name} call was cut off before finishing: it hit the response size limit partway through the content, not a formatting mistake. The file is too large for one call. Split it: call ${toolCall.function.name} now with a smaller amount of content (e.g. a skeleton, or just the first section), then use edit_file in a follow-up call to add the rest in pieces.`
-            : planMode && !READ_ONLY_TOOLS.has(toolCall.function.name)
-              ? `Error: plan mode is on, so ${toolCall.function.name} isn't available. Finish the plan; the user will run it.`
-              : mcp.isMcpTool(toolCall.function.name)
-                ? await mcp.callTool(toolCall.function.name, toolCall.function.arguments, signal)
-                : await executeTool(this.context, toolCall.function.name, toolCall.function.arguments, extraRoots, threadId, signal, (p) =>
+            threadId,
+            // With the text of any attached files.
+            request: contentToPlainText(userContent),
+            background: teamBackground({
+              summary: thread.summary,
+              recent: tailMessages.map((m) => ({ role: m.role, text: contentToPlainText(m.content) })),
+              projectNotes,
+            }),
+            signal,
+            extraRoots,
+            skillsDir,
+            builtInTools: enabledTools.filter((t) => TOOLS.includes(t)),
+            model,
+            checkpoint,
+            showToolStart,
+            callModel: (msgs, tools, agentSignal) =>
+              this.callModel(apiKey, provider, model, 'coding', msgs, false, tools, {
+                signal: agentSignal,
+                reasoningEffort: supportsReasoning(provider, model, catalog) ? effort : undefined,
+                maxTokens: maxOutputTokens || undefined,
+                maxTokensFor: (m) => getMaxOutputTokens(m),
+              }),
+            // Every agent uses this chat's model.
+            estimate: (u) => estimateCost(model, u.promptTokens, u.completionTokens, catalog),
+            // The provider refused the key: no later agent can succeed, and
+            // runTurn's catch below handles it (clears a bad key).
+            unpricedProvider: connected?.label,
+            isFatal: (err) => {
+              const message = String((err as Error)?.message ?? err);
+              return (connected ? connected.authError.test(message) : false) || /user not found|401|unauthorized/i.test(message);
+            },
+          })
+        : // The step loop itself lives in agent/agentLoop.ts; this supplies
+          // the model, the tools and what the chat view shows along the way.
+          await runAgentLoop({
+            messages,
+            maxSteps,
+            signal,
+            callModel: (msgs) =>
+              this.callModel(apiKey, provider, model, taskType, msgs, hasImage, enabledTools, {
+                signal,
+                // Dropped for a variant that doesn't support it rather than
+                // sent and possibly rejected; callWithFallback never
+                // forwards it regardless.
+                reasoningEffort: supportsReasoning(provider, model, catalog) ? effort : undefined,
+                // Each model's full maximum reply length (or the user's cap).
+                maxTokens: maxOutputTokens || undefined,
+                maxTokensFor: (m) => getMaxOutputTokens(m),
+                onDelta: (chunk) => this.post({ type: 'textDelta', turnId, text: chunk }),
+                // Clears partial streamed text before the next model's
+                // attempt, so the two don't visually run together.
+                onRestart: () => this.post({ type: 'textReset', turnId }),
+              }),
+            refuseTool: (name) => (planMode && !READ_ONLY_TOOLS.has(name) ? planModeRefusal(name) : undefined),
+            runTool: (toolCall) =>
+              mcp.isMcpTool(toolCall.function.name)
+                ? mcp.callTool(toolCall.function.name, toolCall.function.arguments, signal)
+                : executeTool(this.context, toolCall.function.name, toolCall.function.arguments, extraRoots, threadId, signal, (p) =>
                     checkpoint.record(p),
-                  );
-          const toolOk = !result.startsWith('Error:');
-          this.post({
-            type: 'toolEnd',
-            turnId,
-            callId: toolCall.id,
-            ok: toolOk,
-            resultDetail: summarizeToolResult(result),
+                  ),
+            // Running total: a multi-tool-call turn makes several round-trips.
+            onUsage: (total) => this.post({ type: 'turnUsage', turnId, totalTokens: total.totalTokens }),
+            onToolStart: (toolCall) => showToolStart(toolCall, toolCall.id),
+            onToolEnd: (toolCall, ok, result) =>
+              this.post({
+                type: 'toolEnd',
+                turnId,
+                callId: toolCall.id,
+                ok,
+                notApplied: writeNotApplied(toolCall.function.name, result),
+                resultDetail: summarizeToolResult(result),
+              }),
           });
-          messages.push({ role: 'tool', tool_call_id: toolCall.id, content: result });
-          consecutiveToolErrors = toolOk ? 0 : consecutiveToolErrors + 1;
-          maxConsecutiveToolErrors = Math.max(maxConsecutiveToolErrors, consecutiveToolErrors);
-        }
-      }
+
+      // Kept short and explicit: this string gets persisted and replayed
+      // as this turn's reply in every future turn's history, so a vague
+      // placeholder would misinform later turns.
+      const finalReply = loop.reply ?? stepLimitReply(maxSteps);
+      const answeredBy = loop.answeredBy;
+      const totalUsage = loop.usage;
+      const allCostsReported = loop.allCostsReported;
+      // Struggle evidence for auto-escalation below: three cheap,
+      // deterministic signals, no extra model call:
+      //   - completedNormally: false only if the loop hits the step limit
+      //     without a tool-call-free reply.
+      //   - maxConsecutiveToolErrors: the model gives up and answers anyway
+      //     after repeatedly hitting the same broken approach.
+      //   - madeToolCallThisTurn/madeMutatingCallThisTurn: feed a
+      //     cross-turn check (below): a turn that only reads looks fine
+      //     alone, but re-checking the same broken file turn after turn,
+      //     never fixing it, is what neither single-turn signal catches.
+      const completedNormally = loop.completedNormally;
+      const maxConsecutiveToolErrors = loop.maxConsecutiveToolErrors;
+      const madeToolCallThisTurn = loop.madeToolCall;
+      const madeMutatingCallThisTurn = loop.madeMutatingCall;
 
       // Stopped: the chat view already shows "Stopped.". Nothing is saved,
       // so a half-finished turn isn't replayed to the model as if it
@@ -1046,7 +1049,9 @@ export class ChatPanel {
       // (company-locked) — Free and an already-top-tier turn never show a
       // dead button.
       const previousAssistantMsg = [...(thread?.messages || [])].reverse().find((m) => m.role === 'assistant');
-      const struggled = detectStruggle({
+      // Not offered after a team run: the team's own checks report what
+      // failed, and a stronger model is a different decision there.
+      const struggled = !teamMode && detectStruggle({
         wasCancelled: signal.aborted,
         completedNormally,
         maxConsecutiveToolErrors,
@@ -1168,9 +1173,257 @@ export class ChatPanel {
     }
   }
 
-  // Persists a failed turn so the next turn's context isn't missing "you
-  // asked X, it failed". No-ops if userContent is undefined (error
-  // happened before the message was built).
+  // One team turn: loads the agent team, runs it on the request and
+  // returns what a normal reply's loop returns, so saving, costs and undo
+  // stay shared with runTurn. Every agent uses this chat's model and key.
+  // Each file change and command still needs the user's approval, as in a
+  // normal reply; team/teamSession.ts adds the agents' own path limits.
+  // The view gets 'teamEvent' messages and, meanwhile, short progress
+  // lines that the final reply replaces.
+  private async runTeamTurn(t: {
+    turnId: string;
+    threadId: string;
+    request: string;
+    // The chat so far, for the supervisor (teamBackground).
+    background: string | undefined;
+    signal: AbortSignal;
+    extraRoots: string[];
+    skillsDir: string;
+    builtInTools: ToolDefinition[];
+    model: string;
+    checkpoint: TurnCheckpoint;
+    showToolStart: (call: ToolCall, callId: string, labelPrefix?: string) => void;
+    callModel: RunAgentOptions['callModel'];
+    estimate: (usage: Usage, model: string) => number;
+    isFatal: (err: unknown) => boolean;
+    // Set for Azure and Bedrock chats: Rizo has no prices for their
+    // models, so the cost limit can't stop a run there.
+    unpricedProvider?: string;
+  }): Promise<AgentLoopResult> {
+    const team = loadAgentDefinitions(path.join(this.context.extensionPath, 'agents'), {
+      knownTools: new Set(TOOLS.map((x) => x.function.name)),
+      knownSkills: listSkillFiles(t.skillsDir),
+    });
+    const problems = [...team.errors, ...validateTeam(team.agents)];
+    if (problems.length) throw new Error(`The agent team could not load: ${problems.join('; ')}`);
+    // Agents write only in the workspace folders: folders granted for
+    // this chat stay readable (executeTool still gets extraRoots) but not
+    // writable by agents. Throws when no folder is open.
+    const roots = toolRoots([]);
+    const limits = vscode.workspace.getConfiguration('rizo.limits');
+    const maxCostUsd = Math.max(0, Number(limits.get<number>('maxTeamCostUsd', DEFAULT_MAX_TEAM_COST_USD)) || 0);
+    // The project's extra write paths (.rizo/team.json), once approved.
+    const agents = await this.teamWithProjectPaths(team.agents, roots, (text) =>
+      this.post({ type: 'teamEvent', turnId: t.turnId, event: { type: 'note', text } }),
+    );
+    const names = new Map(agents.map((a) => [a.id, a.name]));
+    if (t.unpricedProvider && maxCostUsd > 0) {
+      const text = `The $${maxCostUsd} cost limit can't stop this run: Rizo has no prices for ${t.unpricedProvider} models, so their cost counts as $0. Press Stop to end it early.`;
+      this.post({ type: 'teamEvent', turnId: t.turnId, event: { type: 'note', text } });
+    }
+    // One id per tool call for the chat view: providers reuse ids such as
+    // call_0 across steps and agents. Start and end get the same object.
+    const callIds = new WeakMap<ToolCall, string>();
+    let nextCall = 0;
+    const callId = (call: ToolCall) => {
+      let id = callIds.get(call);
+      if (!id) callIds.set(call, (id = `team-${nextCall++}`));
+      return id;
+    };
+
+    // A command an agent ran may have changed files the checkpoint never
+    // saw, so the release gate must still run (gate.ts commandsRan).
+    let commandsRan = false;
+    // One runner for the team and for the verifier after it.
+    const runAgent = makeAgentRunner({
+        teamRules: team.teamRules,
+        skillsDir: t.skillsDir,
+        roots,
+        allTools: t.builtInTools,
+        signal: t.signal,
+        callModel: t.callModel,
+        executeTool: (name, argsJson, beforeWrite, agent) =>
+          executeTool(this.context, name, argsJson, t.extraRoots, t.threadId, t.signal, beforeWrite, agent.name),
+        recordWrite: (p) => t.checkpoint.record(p),
+        estimateCost: t.estimate,
+        isFatal: t.isFatal,
+        onToolStart: (_task, agent, call) => t.showToolStart(call, callId(call), `${agent.name}: `),
+        onToolEnd: (_task, _agent, call, ok, res) => {
+          // Counted even when it failed: a command can write files and then fail.
+          if (call.function.name === 'run_command' && !/^(User rejected|Stopped:)/.test(res)) commandsRan = true;
+          this.post({
+            type: 'toolEnd',
+            turnId: t.turnId,
+            callId: callId(call),
+            ok,
+            notApplied: writeNotApplied(call.function.name, res),
+            resultDetail: summarizeToolResult(res),
+          });
+        },
+    });
+    const result = await runTeam({
+      request: t.request,
+      agents,
+      signal: t.signal,
+      maxCostUsd,
+      planningContext: t.background,
+      isFatal: t.isFatal,
+      onEvent: (e) => {
+        this.post({ type: 'teamEvent', turnId: t.turnId, event: teamEventForView(e, names) });
+        if (e.type === 'usage') this.post({ type: 'turnUsage', turnId: t.turnId, totalTokens: e.total.totalTokens });
+      },
+      runAgent,
+    });
+
+    // The provider refused the key: handled like any turn's auth error by
+    // runTurn's catch. Files already changed can still be undone.
+    const failFatal = (err: unknown): never => {
+      this.saveTurnCheckpoint(t.checkpoint, t.turnId, true);
+      // What the team spent before the key was refused still counts in
+      // the day and month totals; the turn itself is saved as an error.
+      if (result.usage.totalTokens > 0) {
+        recordUsage(this.context, result.usage.totalTokens, result.usage.cost ?? t.estimate(result.usage, t.model));
+      }
+      throw err;
+    };
+    if (result.fatalError) failFatal(result.fatalError);
+
+    // Independent verification and the release gate, for a run that made
+    // a plan and was not stopped. A run that changed nothing needs no gate.
+    let gate: GateResult | 'no changes' | undefined;
+    if (result.plan.length && !t.signal.aborted) {
+      const changed = t.checkpoint.paths;
+      if (!changed.length && !commandsRan) {
+        gate = 'no changes';
+        this.post({ type: 'teamEvent', turnId: t.turnId, event: { type: 'noGate' } });
+      } else {
+        const verifier = agents.find((a) => a.id === 'verifier');
+        gate = await this.runReleaseGate({
+          turnId: t.turnId,
+          root: roots[0],
+          team: result,
+          changed,
+          commandsRan,
+          signal: t.signal,
+          isFatal: t.isFatal,
+          runVerifier: async (evidence) => {
+            if (!verifier) throw new Error('the team has no verifier agent');
+            if (maxCostUsd > 0 && (result.usage.cost ?? 0) >= maxCostUsd) {
+              throw new Error(`the $${maxCostUsd} cost limit was reached before verification`);
+            }
+            const task = "Verify the team's work on this request and give one release verdict.";
+            const request = t.request.length > 4000 ? `${t.request.slice(0, 4000)}... (cut)` : t.request;
+            return runAgent(verifier, `${task}\n\nRequest: ${request}`, evidence, {
+              id: 'verify',
+              owner: verifier.id,
+              task,
+              acceptanceCriteria: [],
+              dependsOn: [],
+            });
+          },
+        }).catch((err) => failFatal(err));
+      }
+    }
+    const gateRun = gate && gate !== 'no changes' ? gate : undefined;
+    const usage = gateRun ? addUsage(result.usage, gateRun.usage) : result.usage;
+    if (gateRun) this.post({ type: 'turnUsage', turnId: t.turnId, totalTokens: usage.totalTokens });
+    const runs = [result.supervisor, ...result.outcomes.map((o) => o.result), gateRun?.verifier].filter(
+      (r): r is AgentRunResult => !!r,
+    );
+    return {
+      reply: summarizeTeamRun(result, agents, gate),
+      completedNormally: !result.stoppedReason && !t.signal.aborted,
+      answeredBy: t.model,
+      usage,
+      allCostsReported: result.allCostsReported && (gateRun ? gateRun.allCostsReported : true),
+      madeToolCall: runs.some((r) => r.loop.madeToolCall),
+      madeMutatingCall: runs.some((r) => r.loop.madeMutatingCall),
+      maxConsecutiveToolErrors: Math.max(0, ...runs.map((r) => r.loop.maxConsecutiveToolErrors)),
+    };
+  }
+
+  // The team with the write paths the project's .rizo/team.json adds, if
+  // the user allows that version of the file. A file that can't be used
+  // or isn't allowed leaves the built-in paths, and the board says why.
+  private async teamWithProjectPaths(agents: AgentDefinition[], roots: readonly string[], note: (text: string) => void): Promise<AgentDefinition[]> {
+    const read = readRizoFile(roots[0], 'team.json', MAX_TEAM_FILE_BYTES);
+    if (read.status === 'none') return agents;
+    // Paths are matched in whichever folder holds a file, so one folder's
+    // file would also open up the others: only used with one folder open.
+    if (roots.length > 1) {
+      note('.rizo/team.json was not used: it applies only when one workspace folder is open. Agents keep their built-in write paths.');
+      return agents;
+    }
+    if (read.status === 'error') {
+      note(`.rizo/team.json was not used: ${read.error}. Agents keep their built-in write paths.`);
+      return agents;
+    }
+    const parsed = parseTeamFile(read.text, agents);
+    if (parsed.errors.length) {
+      note(`.rizo/team.json was not used: ${parsed.errors.slice(0, 5).join('; ')}. Agents keep their built-in write paths.`);
+      return agents;
+    }
+    const byId = new Map(agents.map((a) => [a.id, a.name]));
+    const paths = Object.entries(parsed.extra).map(([id, patterns]) => ({ agent: byId.get(id) ?? id, patterns }));
+    if (!paths.length) return agents;
+    if (!(await approvedTeamPaths(this.context, read.text, paths, read.path))) {
+      note('The extra write paths in .rizo/team.json are not in use (not allowed this time). Agents keep their built-in write paths.');
+      return agents;
+    }
+    note(`Using .rizo/team.json: ${paths.map((x) => `${x.agent} may also write ${x.patterns.join(', ')}`).join('; ')}.`);
+    return withExtraWritePaths(agents, parsed.extra);
+  }
+
+  // The release gate after a team run that changed files: the project's
+  // checks from .rizo/gate.json (run only with the user's OK), a malware
+  // scan of the changed files and the verifier agent's verdict.
+  private async runReleaseGate(g: {
+    turnId: string;
+    root: string;
+    team: TeamRunResult;
+    changed: string[];
+    commandsRan: boolean;
+    signal: AbortSignal;
+    isFatal: (err: unknown) => boolean;
+    runVerifier: (evidence: string) => Promise<AgentRunResult>;
+  }): Promise<GateResult> {
+    let gateFile: GateFileState = { status: 'none' };
+    const read = readGateFile(g.root);
+    if (read.status === 'error') gateFile = { status: 'invalid', errors: [read.error] };
+    else if (read.status === 'found') {
+      const parsed = parseGateFile(read.text);
+      if (parsed.errors.length) gateFile = { status: 'invalid', errors: parsed.errors };
+      else {
+        const ok = await approvedGateChecks(this.context, read.text, parsed.checks, read.path);
+        gateFile = ok ? { status: 'used', checks: parsed.checks } : { status: 'declined' };
+      }
+    }
+    // The gate and its evidence use workspace-relative paths, with the
+    // folder's name when several are open; two files that would still
+    // share a name keep their full path, so none goes unscanned.
+    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+    const absByRel = new Map<string, string>();
+    for (const abs of g.changed) {
+      const rel = vscode.workspace.asRelativePath(abs, multiRoot);
+      absByRel.set(absByRel.has(rel) ? abs : rel, abs);
+    }
+    return runGate({
+      team: g.team,
+      changedFiles: [...absByRel.keys()],
+      gateFile,
+      runCheck: (c) => runCheckCommand(c.command, c.timeoutSeconds, g.signal),
+      readChangedFile: (rel) => {
+        const abs = absByRel.get(rel);
+        return abs ? readChangedFile(abs) : undefined;
+      },
+      runVerifier: g.runVerifier,
+      commandsRan: g.commandsRan,
+      isFatal: g.isFatal,
+      signal: g.signal,
+      onEvent: (e) => this.post({ type: 'teamEvent', turnId: g.turnId, event: e }),
+    });
+  }
+
   // Saves the reply's snapshots (if it changed any files) and returns the
   // changed files' workspace-relative paths. For a stopped or failed reply
   // the chat view is told separately, since its reply message never comes.
@@ -1255,6 +1508,9 @@ export class ChatPanel {
     );
   }
 
+  // Persists a failed turn so the next turn's context isn't missing "you
+  // asked X, it failed". No-ops if userContent is undefined (error
+  // happened before the message was built).
   private persistFailedTurn(threadId: string, userContent: string | ContentPart[] | undefined, errorText: string) {
     if (userContent === undefined) return;
     const thread = loadThread(this.context, threadId);

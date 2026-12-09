@@ -1,0 +1,12 @@
+{
+  "id": "supervisor",
+  "name": "AI Engineering Supervisor",
+  "summary": "Plans the work, assigns it to the right agents and holds every quality gate.",
+  "kind": "supervisor",
+  "access": "read",
+  "modelTier": "strong",
+  "skills": ["codebase-exploration.md", "coding-discipline.md"],
+  "tools": ["read_file", "search_files", "find_files", "list_directory", "find_definition", "find_references", "call_hierarchy", "update_plan"],
+  "writePaths": [],
+  "output": { "summary": "string", "plan": "object[]", "risks": "string[]", "notTested": "string[]" }
+}

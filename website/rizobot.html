@@ -100,6 +100,7 @@
       <p>The features you'd expect from a modern coding agent, built so you can see and stop what it does.</p>
     </div>
     <div class="rows">
+      <div class="row"><h3>Team mode</h3><p>A supervisor hands the work to specialist agents, every plan includes a malware and a security review, and a release gate says BLOCKED, CONDITIONAL or READY FOR HUMAN APPROVAL. You decide.</p></div>
       <div class="row"><h3>Plan mode</h3><p>Switch the composer to Plan and Rizo only reads and investigates, then proposes a plan. One click runs it.</p></div>
       <div class="row"><h3>Undo any reply</h3><p>The last 20 replies in each chat can be undone, including replies you stopped or that failed partway.</p></div>
       <div class="row"><h3>Search without prompts</h3><p>Text search, file search and folder listing stay inside the workspace, skip ignored and secret files, and need no approval.</p></div>
@@ -230,6 +231,7 @@
       <details><summary>Can it break my project?</summary><p>Every write needs your approval (or your explicit "Always Allow" for the project), dangerous commands always warn, and you can undo the file changes of any recent reply. Commands it ran, such as installs, can't be undone, which is why they ask first.</p></details>
       <details><summary>Which model should I use?</summary><p>Start with a provider's everyday model. Rizo picks a cheaper model for simple chats and offers the strongest one when a task struggles. For autocomplete, choose a fast, cheap model.</p></details>
       <details><summary>Is it open source?</summary><p>Rizo is source-available under the Apache License 2.0 with the Commons Clause: you can read, use (including at work), modify and share it, but not sell it. Rizo Lang is open source under Apache 2.0.</p></details>
+      <details><summary>What is Team mode?</summary><p>Since 0.8.0, switch the composer to Team and an AI Engineering Supervisor splits your request into tasks for specialist agents such as Backend, Frontend, QA, Cybersecurity and Malware Protection. Each agent's file edits are limited to its own paths, every command an agent runs asks you, and every plan includes a malware and a security review. A release gate then scans the changes, runs your project's checks from <code>.rizo/gate.json</code> if you allow them, and gives one verdict. Rizo never releases anything itself.</p></details>
       <details><summary>Does it work with Rizo Lang?</summary><p>Yes, since 0.7.0. <code>.rz</code> files are highlighted, chats about Rizo Lang load the official spec, and with <code>rizolang</code> installed in your project, errors and audit warnings show in the editor with a Fix with Rizo quick fix. Rizo asks once per project before it runs the compiler, and only runs its read-only <code>audit</code>.</p></details>
     </div>
   </div>

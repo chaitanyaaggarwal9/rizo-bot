@@ -17,7 +17,65 @@ open can't change them.
 | Setting | Default | Description |
 |---|---|---|
 | `rizo.limits.maxStepsPerTurn` | `0` | Most tool-call steps one reply may take before Rizo pauses and asks you to say *continue*. `0` means no limit: a reply runs until the model is done or you press **Stop**. |
+| `rizo.limits.maxTeamCostUsd` | `2` | In Team mode, once the team has spent this much (US dollars), no new agent starts; agents already working finish. Uses the provider's reported cost or Rizo's estimate. Models Rizo has no price for (Azure, Bedrock) count as $0. `0` means no limit. |
 | `rizo.limits.maxOutputTokens` | `0` | Most tokens one model response may use. `0` means each model's own maximum. If your OpenRouter credit can't cover that, Rizo asks for what it can afford. |
+
+## Release gate checks
+
+Team mode's release gate runs the checks in your project's
+`.rizo/gate.json` after you allow them. Rizo asks again whenever the file
+changes.
+
+```json
+{
+  "checks": [
+    { "name": "Types", "command": "npx tsc --noEmit" },
+    { "name": "Tests", "command": "npm test", "timeoutSeconds": 300 }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | A short label, unique in the file (at most 60 characters) |
+| `command` | One line, at most 500 characters, run in the first workspace folder. Destructive commands are refused. |
+| `timeoutSeconds` | Optional, 1 to 600. Default 120. |
+
+At most 10 checks, and the file may be at most 8 KB. Any unknown field
+or invalid entry makes Rizo skip the whole file and say why. A check
+passes when its command exits with code 0.
+
+## Agent write paths
+
+Each Team mode agent that edits files has built-in write paths (Backend:
+`src/**`, `api/**`, `server/**`; QA: tests; and so on), measured from the
+top of the workspace folder. If your code lives elsewhere, add
+`.rizo/team.json`:
+
+```json
+{
+  "writePaths": {
+    "backend": ["vscode-extension/src/**", "runtime/**"],
+    "qa": ["vscode-extension/test/**"],
+    "architect": ["docs/**", "README.md"]
+  }
+}
+```
+
+- Keys are agent ids from the extension's `agents/` folder. Only agents
+  that edit files (architect, backend, devops, frontend, qa) can be given
+  paths.
+- At most 20 patterns per agent. `**` is any number of folders and `*`
+  any characters within one name. Each pattern must start with a folder
+  or file name (`packages/api/**`, `README.md`), not a wildcard. Patterns
+  that leave the folder or point at protected or secret files
+  (`.github`, `.vscode`, `.rizo`, `.env` and others) are refused, and
+  those files stay off limits whatever the patterns say.
+- Any invalid entry means Rizo ignores the whole file and says why.
+- Rizo shows you the added paths and asks before using them, and asks
+  again whenever the file changes. Changes in those paths follow your
+  usual approvals, including Always Allow for edits.
+- It is used only when one workspace folder is open.
 
 ## Editor features
 

@@ -45,6 +45,42 @@ One turn, step by step:
    `routing/struggleDetector.ts` decides whether to offer a retry on a
    stronger model.
 
+## Team mode
+
+A turn in Team mode goes through `ui/chatPanel.ts` `runTeamTurn` instead
+of the single-agent loop:
+
+```mermaid
+graph TD
+    Request(("Your request")) --> Supervisor["Supervisor<br/><small>plans tasks (teamRun.ts parsePlan)</small>"]
+    Supervisor --> Plan["Checked plan<br/><small>owners, dependencies, no cycles,<br/>mandatory reviews added</small>"]
+    Plan --> Tasks["Tasks in dependency order<br/><small>a writer runs alone;<br/>read-only agents up to 4 at once</small>"]
+    Tasks --> Reviews["Malware Protection and<br/>Cybersecurity reviews<br/><small>after every writer</small>"]
+    Reviews -->|"if files changed or commands ran"| Gate["Release gate (gate.ts)<br/><small>scan, project checks, verifier</small>"]
+    Gate --> Verdict{{"BLOCKED / CONDITIONAL /<br/>READY FOR HUMAN APPROVAL"}}
+```
+
+1. `team/agentDefinition.ts` loads `agents/*/agent.json` and `prompt.md`
+   and validates them (known tools and skills, write paths, output
+   contract). `agents/team-rules.md` is shared by every agent.
+2. `team/teamRun.ts` asks the supervisor for a plan, checks it, adds the
+   mandatory malware and security reviews, and runs the tasks: writers
+   one at a time, readers in a pool of 4, the reviews after every writer
+   has finished. Every task ends with exactly one outcome, and the cost
+   limit is checked before each agent starts.
+3. `team/runAgent.ts` runs one agent through `agent/agentLoop.ts` with
+   its own prompt, skills and tools, refuses writes outside its write
+   paths (again on the real path, after approval), and checks its JSON
+   answer against its output contract. `team/teamSession.ts` connects
+   that to `executeTool`, checkpoints and the chat view.
+4. `team/gate.ts` scans the changed files, runs the checks from
+   `.rizo/gate.json` (read by `team/gateFiles.ts`, allowed by
+   `ui/trustPrompts.ts`), builds the evidence for the verifier and
+   combines its verdict with fixed rules, which can only make it
+   stricter.
+5. The chat view draws the board from `teamEvent` messages in
+   `media/chat.js`.
+
 ## Modules
 
 | Folder | What it owns |
@@ -59,10 +95,12 @@ One turn, step by step:
 | `src/prompt/` | Skills loader and keywords, project instructions, slash commands |
 | `src/tools/` | Tool definitions and execution, file search, plan checklist |
 | `src/mcp/` | MCP protocol helpers, stdio and HTTP client, server manager and approvals |
+| `src/team/` | Team mode: agent definitions, the team engine, running one agent, the chat glue, the release gate and its file reads |
 | `src/editor/` | Inline edit and autocomplete |
 | `src/safety/` | Path policy, command parsing and destructive-command detection, environment filtering, output redaction, dangerous-pattern scan, permission rules |
 | `src/storage/` | Threads and usage totals in VS Code storage |
 | `skills/` | Bundled engineering guidance in Markdown |
+| `agents/` | Team mode agents: `agent.json` (tools, write paths, output contract) and `prompt.md` for each, plus `team-rules.md` |
 
 ## Design rules
 

@@ -29,7 +29,7 @@ To install a test build (a `.vsix` file), use the `...` menu at the top of the E
 - **Chats.** The dropdown at the top holds your chats. Each keeps its own history and provider. **New** starts one; chats name themselves from your first message. A deleted chat can be restored with **Undo** or **Rizo: Reopen Closed Session**.
 - **Models.** The model pill switches between the chat's fast, everyday and strongest models. **More models** lists everything that company offers on OpenRouter, with prices. To use a different company, start a new chat.
 - **Effort.** The second pill (Low, Medium, High) sets how hard the model thinks, for models that support it.
-- **Act and Plan.** In **Act** mode Rizo can edit files and run commands. In **Plan** mode it only reads, then proposes a plan; **Run this plan** switches back to Act and carries it out.
+- **Act, Plan and Team.** In **Act** mode Rizo can edit files and run commands. In **Plan** mode it only reads, then proposes a plan; **Run this plan** switches back to Act and carries it out. In **Team** mode a supervisor hands the work to specialist agents, every plan includes a malware and a security review, and a release gate gives a verdict (BLOCKED, CONDITIONAL or READY FOR HUMAN APPROVAL). The release is still your decision.
 - **Approvals.** Before a file changes you see a diff, and before a command runs you're asked. **Always Allow (this project)** skips routine prompts, but destructive commands and edits to sensitive folders (`.vscode`, `.git`, `.github` and others) always ask.
 - **Undo.** A reply that changed files shows **Undo changes**, which restores them. Commands it ran (installs, git) can't be undone.
 - **Stop.** Press Stop at any time. Replies have no length or step limit unless you set one in `rizo.limits.*`.
@@ -47,6 +47,7 @@ To install a test build (a `.vsix` file), use the `...` menu at the top of the E
 ## 6. Make it yours
 
 - **Project rules:** add `.rizo/instructions.md` to your project with conventions Rizo should follow. Rizo asks you to approve it, and asks again whenever it changes.
+- **Release checks:** add `.rizo/gate.json` with your test and type-check commands, and Team mode runs them before its verdict (after you allow them). The format is in the [settings reference](https://github.com/chaitanyaaggarwal9/rizo-bot/blob/main/docs/SETTINGS.md#release-gate-checks).
 - **Slash commands:** `/commit` reviews and commits your changes (asking before anything risky), `/review` reviews the current diff, `/test` writes tests for what you're working on.
 - **MCP tools:** run **Rizo: Add MCP Server** to connect GitHub, a database, your docs or other MCP servers.
 - **Settings:** everything is listed in the [settings reference](https://github.com/chaitanyaaggarwal9/rizo-bot/blob/main/docs/SETTINGS.md).

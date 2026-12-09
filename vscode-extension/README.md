@@ -16,6 +16,7 @@ An AI coding assistant for VS Code that uses **your own key**. Chat with Claude,
 - **Fast, approval-free search:** search text across the workspace, find files by pattern, and list folders. Ignored, binary and secret files are skipped.
 - **Code navigation** through your language server: definitions, references and call hierarchy.
 - **Plan mode:** Rizo only reads and investigates, then proposes a plan you can run with one click.
+- **Team mode:** a supervisor plans the work for specialist agents, every plan includes a malware and a security review, and a release gate gives a verdict before you decide.
 - **Undo a reply:** restore every file a reply changed, with a warning if you edited them since.
 - **Task checklist** for multi-step work, shown live in the chat.
 - **MCP servers:** use tools from Model Context Protocol servers you set up, with approval for every call.
@@ -73,6 +74,30 @@ Select code, press `Cmd+Alt+K` (`Ctrl+Alt+K`) or right-click and pick **Rizo: Ed
 
 Autocomplete is off by default because every suggestion is a small paid request. Turn it on with **Rizo: Toggle Autocomplete** and pick a fast, cheap model in `rizo.autocomplete.model`. Files that usually hold secrets are never sent.
 
+## Team mode
+
+Press the mode button next to the message box until it says **Team**, then describe the work. An **AI Engineering Supervisor** splits it into tasks for specialist agents: Software Architecture, Backend, Frontend, Database, Quality Assurance, DevSecOps and SRE, Code Review, Cybersecurity, AI Safety and Privacy, Product Management and **Malware Protection**. The chat shows a board with a card for each task, updated as the agents work.
+
+- Agents that write files run one at a time, and their file edits are limited to their own paths (Backend to `src/`, `api/`, `server/`; QA to tests; and so on). Read-only agents run up to four at once.
+- Every plan gets a Malware Protection and a Cybersecurity review of every change, even if the supervisor left them out. If either doesn't finish, the gate says BLOCKED.
+- File changes follow your usual approvals, and every command an agent wants to run asks you and names the agent, even with Always Allow on, because a command can change any file.
+- Once a run has spent `rizo.limits.maxTeamCostUsd` (default $2), no new agent starts. Every agent uses the chat's model.
+
+**Release gate.** When the team changed files, Rizo scans them for dangerous patterns, runs your project's checks (below) and asks an **Independent Verification** agent to recheck the evidence. You get one verdict: **BLOCKED**, **CONDITIONAL** (a person must accept the listed conditions) or **READY FOR HUMAN APPROVAL**. Rizo never releases anything itself.
+
+To have the gate run your tests, add `.rizo/gate.json` to your project:
+
+```json
+{
+  "checks": [
+    { "name": "Types", "command": "npx tsc --noEmit" },
+    { "name": "Tests", "command": "npm test", "timeoutSeconds": 300 }
+  ]
+}
+```
+
+Rizo shows you the commands and asks before running them, and asks again whenever the file changes. The checks never run while the scan has a finding or Malware Protection flagged a file. Team mode works with text only, and **Undo changes** works for a team run like any other reply.
+
 ## Rizo Lang
 
 [Rizo Lang](https://rizobot.com/rizolang) is a small language that compiles one `.rz` file into a PostgreSQL database, a TypeScript server and web pages. Rizo supports it directly:
@@ -90,6 +115,7 @@ Rizo only uses the compiler inside your project's `node_modules`, asks once per 
 - Files like `.env` and private keys need approval to read and are never searched.
 - Commands don't get credential environment variables unless you allow them, and secrets in output are redacted.
 - Folders that control automation (`.vscode`, `.git`, `.github` and others) always ask before an edit.
+- In Team mode, each agent's file edits are limited to its own paths, and every agent command asks you by name.
 
 Read the full [security model](https://github.com/chaitanyaaggarwal9/rizo-bot/blob/main/docs/SECURITY-MODEL.md) and the [settings reference](https://github.com/chaitanyaaggarwal9/rizo-bot/blob/main/docs/SETTINGS.md).
 

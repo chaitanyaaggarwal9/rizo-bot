@@ -2,7 +2,7 @@
 
 The website for Rizo and Rizo Lang. Static HTML, one stylesheet and one
 small script: no framework and no build step. Vercel serves this folder
-as-is.
+as-is, plus one serverless function for the support form.
 
 ```
 website/
@@ -12,9 +12,14 @@ website/
 ├── privacy.html         /privacy
 ├── terms.html           /terms
 ├── accessibility.html   /accessibility
+├── support.html         /support: the support form
 ├── 404.html
 ├── styles.css           Light and dark themes (follows the system setting)
-├── site.js              Mobile menu, copy buttons, analytics consent
+├── site.js              Mobile menu, copy buttons, support form, analytics consent
+├── api/
+│   ├── support.mjs      POST /api/support (a Vercel Function)
+│   └── _support.mjs     Its logic: checks, spam protection, the email
+├── test/                Tests for the support form (not deployed, see .vercelignore)
 ├── vercel.json          Security headers (CSP, HSTS), clean URLs, /lang redirect
 ├── robots.txt, sitemap.xml
 ├── favicon.png
@@ -54,6 +59,39 @@ that way: **Admin → Data collection and modification → Data retention: 2
 months**, Google signals off, and no Google Ads links.
 
 If you add forms, accounts, ads or another tracker, update `/privacy` first.
+The support form is described there under "The support form".
+
+## Support form
+
+`/support` posts to `/api/support`, which emails the message through
+[Resend](https://resend.com) from `noreply@rizobot.com` to
+`support@rizobot.com`, with Reply-To set to the visitor's address. With
+JavaScript the page sends it in the background; without, the form posts
+normally and gets a small result page.
+
+Setup in Vercel (Project, Settings, Environment Variables):
+
+| Variable | Required | Value |
+|---|---|---|
+| `RESEND_API_KEY` | Yes | A Resend API key with **Sending access** for `rizobot.com` only. Mark it Sensitive. |
+| `SUPPORT_TO` | No | Inbox for messages. Default `support@rizobot.com`. |
+| `SUPPORT_FROM` | No | Sender. Default `Rizo website <noreply@rizobot.com>`. Must be on a domain verified in Resend. |
+
+Without the key the form answers that it isn't available and asks people
+to email support@rizobot.com.
+
+Protection: a hidden honeypot field, strict field and body limits, a
+same-site check (it stops other sites posting through a visitor's
+browser, not bots), and a limit of 5 messages an hour per address (200
+overall). Those limits live in each running instance's memory, so add a
+**Vercel Firewall** rate-limit rule for `/api/support` (for example 10
+requests per 10 minutes per IP): that is the real limit.
+
+In Google Analytics, turn off **Enhanced measurement → Form interactions**
+for the web stream, so GA doesn't record form starts and submits.
+
+The tests use Node's built-in runner and a fake Resend, so they never
+send email: `node --test "website/test/*.test.mjs"`. CI runs them.
 
 ## Local preview
 
@@ -62,8 +100,9 @@ cd website
 python3 -m http.server 8000
 ```
 
-Then open `http://localhost:8000/index.html`. Clean URLs (`/rizobot`) and
-the security headers only apply on Vercel.
+Then open `http://localhost:8000/index.html`. Clean URLs (`/rizobot`),
+the security headers and `/api/support` only work on Vercel (or with
+`vercel dev`).
 
 ## Deploy
 

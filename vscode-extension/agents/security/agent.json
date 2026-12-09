@@ -1,0 +1,12 @@
+{
+  "id": "security",
+  "name": "Cybersecurity",
+  "summary": "Defensive security assessment: threat model, auth, input handling and secrets.",
+  "kind": "specialist",
+  "access": "read",
+  "modelTier": "strong",
+  "skills": ["security-hygiene.md", "backend-api-taste.md", "rizo-lang.md"],
+  "tools": ["read_file", "search_files", "find_files", "list_directory", "find_definition", "find_references", "call_hierarchy", "rizolang_check"],
+  "writePaths": [],
+  "output": { "summary": "string", "findings": "object[]", "threats": "object[]", "notTested": "string[]" }
+}

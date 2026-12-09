@@ -1,0 +1,12 @@
+{
+  "id": "architect",
+  "name": "Software Architecture",
+  "summary": "Designs the data model and system shape, and decides what Rizo Lang covers and what needs custom code.",
+  "kind": "specialist",
+  "access": "write",
+  "modelTier": "strong",
+  "skills": ["rizo-lang.md", "backend-api-taste.md", "codebase-exploration.md"],
+  "tools": ["read_file", "search_files", "find_files", "list_directory", "find_definition", "find_references", "call_hierarchy", "write_file", "edit_file", "rizolang_check"],
+  "writePaths": ["**/*.rz", "docs/adr/**"],
+  "output": { "summary": "string", "decisions": "object[]", "changedFiles": "string[]", "customLogicNeeded": "string[]", "notTested": "string[]" }
+}

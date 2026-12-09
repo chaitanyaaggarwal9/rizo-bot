@@ -1,0 +1,12 @@
+{
+  "id": "product",
+  "name": "Product Management",
+  "summary": "Turns the request into user stories and testable acceptance criteria.",
+  "kind": "specialist",
+  "access": "read",
+  "modelTier": "standard",
+  "skills": ["codebase-exploration.md"],
+  "tools": ["read_file", "search_files", "find_files", "list_directory", "find_definition", "find_references", "call_hierarchy"],
+  "writePaths": [],
+  "output": { "summary": "string", "userStories": "object[]", "acceptanceCriteria": "object[]", "openQuestions": "string[]", "notTested": "string[]" }
+}

@@ -69,16 +69,13 @@ import {
 } from '../agent/checkpoints';
 import { resolveWithinRoots, safeWriteFile } from '../safety/pathPolicy';
 import { getMcpManager } from '../mcp/mcpManager';
+import { READ_ONLY_TOOLS } from '../tools/toolAccess';
 import { formatPrice, getCachedCatalog, getCatalog, getMaxOutputTokens, shortModelName } from '../api/modelCatalog';
 
 export const SECRET_KEY = 'rizo.openRouterApiKey';
 
 type TurnMode = 'act' | 'plan';
-// Tools that only read: the only ones offered in plan mode.
-const READ_ONLY_TOOLS = new Set([
-  'read_file', 'search_files', 'find_files', 'list_directory', 'find_definition', 'find_references',
-  'call_hierarchy', 'search_past_work', 'update_plan', 'rizolang_check',
-]);
+// Plan mode offers only the tools in READ_ONLY_TOOLS (tools/toolAccess.ts).
 // Holds one thread — the most recently deleted, cleared once restored.
 // Not a stack: only the last deletion is recoverable.
 const LAST_DELETED_THREAD_KEY = 'rizo.lastDeletedThread';

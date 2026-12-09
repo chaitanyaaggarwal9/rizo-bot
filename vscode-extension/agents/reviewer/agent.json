@@ -1,0 +1,12 @@
+{
+  "id": "reviewer",
+  "name": "Code Review",
+  "summary": "Reviews the change for correctness and maintainability.",
+  "kind": "specialist",
+  "access": "read",
+  "modelTier": "standard",
+  "skills": ["code-review-discipline.md", "coding-discipline.md", "typescript-taste.md"],
+  "tools": ["read_file", "search_files", "find_files", "list_directory", "find_definition", "find_references", "call_hierarchy", "rizolang_check"],
+  "writePaths": [],
+  "output": { "summary": "string", "findings": "object[]", "notTested": "string[]" }
+}

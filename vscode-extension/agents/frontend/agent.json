@@ -1,0 +1,12 @@
+{
+  "id": "frontend",
+  "name": "Frontend Engineering",
+  "summary": "Builds the UI and UX, accessible to WCAG 2.2 AA.",
+  "kind": "specialist",
+  "access": "write",
+  "modelTier": "standard",
+  "skills": ["web-design-taste.md", "ui-library-picks.md", "typescript-taste.md"],
+  "tools": ["read_file", "search_files", "find_files", "list_directory", "find_definition", "find_references", "call_hierarchy", "write_file", "edit_file", "run_command"],
+  "writePaths": ["src/**", "public/**", "website/**", "media/**", "pages/**", "components/**", "app/**"],
+  "output": { "summary": "string", "changedFiles": "string[]", "criteriaCovered": "string[]", "notTested": "string[]" }
+}

@@ -36,6 +36,68 @@
     });
   });
 
+  // ---------- support form ----------
+  // Sends the form without leaving the page. Without JavaScript the form
+  // posts normally and /api/support answers with a result page. This
+  // script sends nothing from the form to analytics. The result goes in
+  // a live region (role="status"), which screen readers announce.
+  var form = document.getElementById('support-form');
+  var status = document.getElementById('support-status');
+  if (form && status && window.fetch) {
+    var showStatus = function (ok, lines) {
+      status.textContent = '';
+      status.classList.toggle('error', !ok);
+      var p = document.createElement('p');
+      p.textContent = ok ? 'Message sent.' : 'Your message was not sent.';
+      status.appendChild(p);
+      if (lines && lines.length) {
+        var ul = document.createElement('ul');
+        lines.forEach(function (l) {
+          var li = document.createElement('li');
+          li.textContent = String(l);
+          ul.appendChild(li);
+        });
+        status.appendChild(ul);
+      }
+    };
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var button = form.querySelector('button[type="submit"]');
+      var fields = {};
+      ['name', 'email', 'topic', 'message', 'hp_extra'].forEach(function (k) {
+        fields[k] = form.elements[k] ? form.elements[k].value : '';
+      });
+      button.disabled = true;
+      button.textContent = 'Sending...';
+      fetch(form.action, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(fields),
+      })
+        .then(function (res) {
+          return res.json().then(
+            function (body) { return { ok: res.ok && body && body.ok === true, body: body }; },
+            function () { return { ok: false, body: null }; }
+          );
+        })
+        .then(function (r) {
+          if (r.ok) {
+            form.reset();
+            showStatus(true, ["Thanks. We'll reply to the address you gave, usually within 2 business days."]);
+          } else {
+            var errors = r.body && Array.isArray(r.body.errors) ? r.body.errors : ['Please try again, or email support@rizobot.com.'];
+            showStatus(false, errors);
+          }
+        }, function () {
+          showStatus(false, ['Check your connection and try again, or email support@rizobot.com.']);
+        })
+        .then(function () {
+          button.disabled = false;
+          button.textContent = 'Send message';
+        });
+    });
+  }
+
   // ---------- consent ----------
   function storage(get, value) {
     try {

@@ -269,6 +269,25 @@ td.dim { color: var(--muted); }
 .doc .updated { color: var(--muted); font-size: 15px; }
 .doc table { margin: 16px 0; }
 
+/* ---------- support form ---------- */
+.support-form { margin: 32px 0 8px; display: grid; gap: 20px; }
+.field { display: grid; gap: 6px; }
+.field label { font-weight: 500; font-size: 15px; }
+.field input, .field select, .field textarea {
+  width: 100%; font: 16px var(--sans); color: var(--ink); background: var(--card);
+  border: 1px solid var(--line-strong); border-radius: 8px; padding: 10px 12px;
+}
+.field textarea { resize: vertical; min-height: 160px; line-height: 1.5; }
+.field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; border-color: var(--teal); }
+.support-form .help { font-size: 14px; color: var(--muted); margin: 0; }
+/* The honeypot: off screen for people, still in the form for bots. */
+.hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+.form-status:empty { display: none; }
+.form-status { border-left: 2px solid var(--teal); padding: 4px 0 4px 16px; color: var(--ink-2); font-size: 15.5px; }
+.form-status.error { border-left-color: var(--warn); }
+.form-status ul { margin: 6px 0 0; }
+.support-form button[disabled] { opacity: 0.6; cursor: default; }
+
 /* ---------- footer ---------- */
 .site-footer { border-top: 1px solid var(--line); padding: 64px 0 40px; font-size: 15px; }
 .foot { display: grid; grid-template-columns: 1.6fr repeat(3, 1fr); gap: 40px; }

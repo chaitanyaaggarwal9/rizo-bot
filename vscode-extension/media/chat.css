@@ -632,6 +632,65 @@ body.focusMode .transcript { display: none; }
   background: var(--vscode-button-background);
   border-color: transparent;
 }
+#modeBtn.teamMode {
+  color: #ffffff;
+  background: var(--team-navy);
+  border-color: transparent;
+}
+
+/* Team mode: the agent board, in the team diagram's colours. The cream
+   cards carry their own dark text, so they read the same in light and
+   dark themes. */
+:root {
+  --team-navy: #1f2d4d;
+  --team-cream: #f6efdf;
+  --team-cream-border: #e2d6b8;
+  --team-ink: #2a2a2a;
+  --team-gold: #c9a227;
+  /* Red BLOCKED and green HUMAN APPROVAL also mark the release gate. */
+  --team-red: #b3261e;
+  --team-green: #2e7d32;
+}
+.teamBoard { margin: 6px 0 10px; display: flex; flex-direction: column; gap: 8px; min-width: 0; white-space: normal; }
+.teamSupervisor, .teamVerification {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  padding: 8px 10px; border-radius: 6px;
+}
+.teamSupervisor { background: var(--team-navy); color: #ffffff; }
+.teamVerification { background: var(--team-gold); color: var(--team-ink); }
+.teamRole { font-weight: 600; font-size: 12px; }
+.teamState { font-size: 11.5px; opacity: 0.9; }
+.teamNotes:empty { display: none; }
+.teamNote { font-size: 11.5px; color: var(--vscode-descriptionForeground); margin: 2px 0; }
+/* min(): one column when the sidebar is narrower than a card. */
+.teamCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr)); gap: 6px; }
+.teamCard {
+  background: var(--team-cream); color: var(--team-ink);
+  border: 1px solid var(--team-cream-border); border-left: 4px solid var(--team-cream-border);
+  border-radius: 6px; padding: 7px 9px; font-size: 11.5px; min-width: 0;
+}
+.teamCardHead { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.teamAgent { font-weight: 600; font-size: 12px; }
+.teamStatus { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap; }
+.teamTask, .teamResult {
+  margin-top: 4px; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
+}
+.teamResult:empty { display: none; }
+.teamResult { font-style: italic; }
+.teamDeps { margin-top: 4px; font-size: 10.5px; opacity: 0.75; }
+.teamCard[data-status="working"] { border-left-color: var(--team-navy); }
+.teamCard[data-status="working"] .teamStatus { color: var(--team-navy); font-weight: 600; }
+.teamCard[data-status="done"] { border-left-color: var(--team-green); }
+.teamCard[data-status="done"] .teamStatus { color: var(--team-green); }
+.teamCard[data-status="failed"] { border-left-color: var(--team-red); }
+.teamCard[data-status="failed"] .teamStatus { color: var(--team-red); }
+.teamCard[data-status="skipped"], .teamCard[data-status="stopped"] { opacity: 0.7; }
+.teamGate {
+  padding: 6px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 600;
+  border: 1px dashed var(--vscode-panel-border, rgba(128, 128, 128, 0.5));
+  color: var(--vscode-descriptionForeground);
+}
 
 /* Undo / Run this plan, under a finished reply. */
 .turnActions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
@@ -648,3 +707,15 @@ body.focusMode .transcript { display: none; }
 .undoBtn:hover { background: var(--vscode-list-hoverBackground); }
 .runPlanBtn:disabled { opacity: 0.6; cursor: default; }
 .rewoundNote { font-size: 11.5px; color: var(--vscode-descriptionForeground); }
+
+/* High-contrast themes: the board's fixed colours give way to the
+   system's, with borders so cards and bars stay distinct. */
+@media (forced-colors: active) {
+  .teamSupervisor, .teamVerification, .teamCard, .teamGate { border: 1px solid CanvasText; }
+}
+body.vscode-high-contrast .teamSupervisor,
+body.vscode-high-contrast .teamVerification,
+body.vscode-high-contrast .teamCard {
+  background: transparent; color: var(--vscode-foreground);
+  border: 1px solid var(--vscode-contrastBorder, CanvasText);
+}

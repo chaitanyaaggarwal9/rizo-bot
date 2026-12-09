@@ -24,3 +24,12 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
 // write anywhere, so writePaths can't bind it, and each command still
 // needs the user's approval.
 export const FILE_WRITE_TOOLS: ReadonlySet<string> = new Set(['write_file', 'edit_file']);
+
+// Whether a write_file/edit_file call left the file unchanged: it failed,
+// the user rejected it, or Stop came first (executeTool's results). Kept
+// apart from the step loop's ok flag, which counts only errors: a
+// rejection isn't the model failing. The chat view uses it to mark the
+// change "not applied".
+export function writeNotApplied(name: string, result: string): boolean {
+  return FILE_WRITE_TOOLS.has(name) && /^(Error:|User rejected|Stopped:)/.test(result);
+}

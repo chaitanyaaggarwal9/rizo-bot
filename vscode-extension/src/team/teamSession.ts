@@ -187,8 +187,9 @@ export function summarizeTeamRun(result: TeamRunResult, agents: readonly AgentDe
 // ---------- what the chat view is sent ----------
 
 // A team event without the agents' full results (large, and the view
-// needs only the summary). The view draws agent cards from these.
-export function teamEventForView(e: TeamEvent): Record<string, unknown> {
+// needs only the summary). The view (media/chat.js) draws the agent board
+// from these; names maps agent ids to the names shown on the cards.
+export function teamEventForView(e: TeamEvent, names: ReadonlyMap<string, string>): Record<string, unknown> {
   switch (e.type) {
     case 'planning':
       return { type: 'planning' };
@@ -199,6 +200,7 @@ export function teamEventForView(e: TeamEvent): Record<string, unknown> {
         tasks: e.tasks.map((t) => ({
           id: t.id,
           owner: t.owner,
+          ownerName: names.get(t.owner) ?? t.owner,
           task: t.task,
           dependsOn: t.dependsOn,
           ...(t.reviewsChangesOf ? { reviewsChangesOf: t.reviewsChangesOf } : {}),
@@ -220,24 +222,6 @@ export function teamEventForView(e: TeamEvent): Record<string, unknown> {
     }
     case 'usage':
       return { type: 'usage', totalTokens: e.total.totalTokens, ...(e.total.cost !== undefined ? { cost: e.total.cost } : {}) };
-  }
-}
-
-// A short line for the reply bubble while the team works. The final
-// reply replaces these.
-export function progressLine(e: TeamEvent, names: ReadonlyMap<string, string>): string | undefined {
-  const who = (id: string) => names.get(id) ?? id;
-  switch (e.type) {
-    case 'planning':
-      return 'The supervisor is planning the work...';
-    case 'plan':
-      return `Plan ready: ${e.tasks.length} task${e.tasks.length === 1 ? '' : 's'}.`;
-    case 'taskStart':
-      return `${who(e.task.owner)} started: ${clip(e.task.task, 120)}`;
-    case 'taskEnd':
-      return `${who(e.outcome.task.owner)}: ${STATUS_LABEL[e.outcome.status].toLowerCase()}.`;
-    default:
-      return undefined;
   }
 }
 

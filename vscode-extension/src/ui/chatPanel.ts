@@ -13,7 +13,7 @@ import { mentionsRizoLang } from '../prompt/skillKeywords';
 import { ToolDefinition, TOOLS, executeTool, summarizeToolCall, summarizeToolResult, toolRoots } from '../tools/tools';
 import { listSkillFiles, loadAgentDefinitions, validateTeam } from '../team/agentDefinition';
 import { runTeam } from '../team/teamRun';
-import { DEFAULT_MAX_TEAM_COST_USD, makeAgentRunner, progressLine, summarizeTeamRun, teamBackground, teamEventForView } from '../team/teamSession';
+import { DEFAULT_MAX_TEAM_COST_USD, makeAgentRunner, summarizeTeamRun, teamBackground, teamEventForView } from '../team/teamSession';
 import { expandSlashCommand } from '../prompt/slashCommands';
 import { loadProjectInstructions, projectInstructionsPath } from '../prompt/projectInstructions';
 import {
@@ -72,7 +72,7 @@ import {
 } from '../agent/checkpoints';
 import { resolveWithinRoots, safeWriteFile } from '../safety/pathPolicy';
 import { getMcpManager } from '../mcp/mcpManager';
-import { READ_ONLY_TOOLS } from '../tools/toolAccess';
+import { READ_ONLY_TOOLS, writeNotApplied } from '../tools/toolAccess';
 import { AgentLoopResult, planModeRefusal, runAgentLoop, stepLimitReply } from '../agent/agentLoop';
 import type { AgentRunResult, RunAgentOptions } from '../team/runAgent';
 import { formatPrice, getCachedCatalog, getCatalog, getMaxOutputTokens, shortModelName } from '../api/modelCatalog';
@@ -958,6 +958,7 @@ export class ChatPanel {
             estimate: (u) => estimateCost(model, u.promptTokens, u.completionTokens, catalog),
             // The provider refused the key: no later agent can succeed, and
             // runTurn's catch below handles it (clears a bad key).
+            unpricedProvider: connected?.label,
             isFatal: (err) => {
               const message = String((err as Error)?.message ?? err);
               return (connected ? connected.authError.test(message) : false) || /user not found|401|unauthorized/i.test(message);
@@ -995,7 +996,14 @@ export class ChatPanel {
             onUsage: (total) => this.post({ type: 'turnUsage', turnId, totalTokens: total.totalTokens }),
             onToolStart: (toolCall) => showToolStart(toolCall, toolCall.id),
             onToolEnd: (toolCall, ok, result) =>
-              this.post({ type: 'toolEnd', turnId, callId: toolCall.id, ok, resultDetail: summarizeToolResult(result) }),
+              this.post({
+                type: 'toolEnd',
+                turnId,
+                callId: toolCall.id,
+                ok,
+                notApplied: writeNotApplied(toolCall.function.name, result),
+                resultDetail: summarizeToolResult(result),
+              }),
           });
 
       // Kept short and explicit: this string gets persisted and replayed
@@ -1185,6 +1193,9 @@ export class ChatPanel {
     callModel: RunAgentOptions['callModel'];
     estimate: (usage: Usage, model: string) => number;
     isFatal: (err: unknown) => boolean;
+    // Set for Azure and Bedrock chats: Rizo has no prices for their
+    // models, so the cost limit can't stop a run there.
+    unpricedProvider?: string;
   }): Promise<AgentLoopResult> {
     const team = loadAgentDefinitions(path.join(this.context.extensionPath, 'agents'), {
       knownTools: new Set(TOOLS.map((x) => x.function.name)),
@@ -1199,6 +1210,10 @@ export class ChatPanel {
     const limits = vscode.workspace.getConfiguration('rizo.limits');
     const maxCostUsd = Math.max(0, Number(limits.get<number>('maxTeamCostUsd', DEFAULT_MAX_TEAM_COST_USD)) || 0);
     const names = new Map(team.agents.map((a) => [a.id, a.name]));
+    if (t.unpricedProvider && maxCostUsd > 0) {
+      const text = `The $${maxCostUsd} cost limit can't stop this run: Rizo has no prices for ${t.unpricedProvider} models, so their cost counts as $0. Press Stop to end it early.`;
+      this.post({ type: 'teamEvent', turnId: t.turnId, event: { type: 'note', text } });
+    }
     // One id per tool call for the chat view: providers reuse ids such as
     // call_0 across steps and agents. Start and end get the same object.
     const callIds = new WeakMap<ToolCall, string>();
@@ -1217,10 +1232,8 @@ export class ChatPanel {
       planningContext: t.background,
       isFatal: t.isFatal,
       onEvent: (e) => {
-        this.post({ type: 'teamEvent', turnId: t.turnId, event: teamEventForView(e) });
+        this.post({ type: 'teamEvent', turnId: t.turnId, event: teamEventForView(e, names) });
         if (e.type === 'usage') this.post({ type: 'turnUsage', turnId: t.turnId, totalTokens: e.total.totalTokens });
-        const line = progressLine(e, names);
-        if (line) this.post({ type: 'textDelta', turnId: t.turnId, text: `${line}\n\n` });
       },
       runAgent: makeAgentRunner({
         teamRules: team.teamRules,
@@ -1236,7 +1249,14 @@ export class ChatPanel {
         isFatal: t.isFatal,
         onToolStart: (_task, agent, call) => t.showToolStart(call, callId(call), `${agent.name}: `),
         onToolEnd: (_task, _agent, call, ok, res) =>
-          this.post({ type: 'toolEnd', turnId: t.turnId, callId: callId(call), ok, resultDetail: summarizeToolResult(res) }),
+          this.post({
+            type: 'toolEnd',
+            turnId: t.turnId,
+            callId: callId(call),
+            ok,
+            notApplied: writeNotApplied(call.function.name, res),
+            resultDetail: summarizeToolResult(res),
+          }),
       }),
     });
 

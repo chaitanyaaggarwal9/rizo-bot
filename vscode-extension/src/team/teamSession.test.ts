@@ -12,7 +12,7 @@ import { TOOLS } from '../tools/tools';
 import { AgentDefinition, listSkillFiles, loadAgentDefinitions } from './agentDefinition';
 import type { AgentRunResult } from './runAgent';
 import type { PlanTask, TeamRunResult } from './teamRun';
-import { AgentRunnerDeps, makeAgentRunner, progressLine, summarizeTeamRun, teamBackground, teamEventForView, withCost } from './teamSession';
+import { AgentRunnerDeps, makeAgentRunner, summarizeTeamRun, teamBackground, teamEventForView, withCost } from './teamSession';
 
 const root = path.resolve(__dirname, '..', '..');
 const skillsDir = path.join(root, 'skills');
@@ -300,34 +300,24 @@ describe('summarizeTeamRun', () => {
 describe('teamEventForView', () => {
   it('sends only what the view needs from a finished task', () => {
     const a = task('a', 'backend');
-    const v = teamEventForView({ type: 'taskEnd', outcome: { task: a, status: 'done', result: res({ summary: 'ok', secret: 'big' }) } });
+    const v = teamEventForView({ type: 'taskEnd', outcome: { task: a, status: 'done', result: res({ summary: 'ok', secret: 'big' }) } }, names);
     expect(v).toEqual({ type: 'taskEnd', taskId: 'a', owner: 'backend', status: 'done', summary: 'ok' });
   });
 
   it('keeps the plan shape, with the review fields only when set', () => {
-    const v = teamEventForView({ type: 'plan', risks: ['r'], tasks: [task('a', 'backend'), { ...task('m', 'malware'), reviewsChangesOf: ['a'], added: true }] });
+    const v = teamEventForView({ type: 'plan', risks: ['r'], tasks: [task('a', 'backend'), { ...task('m', 'malware'), reviewsChangesOf: ['a'], added: true }] }, names);
     expect(v).toEqual({
       type: 'plan',
       risks: ['r'],
       tasks: [
-        { id: 'a', owner: 'backend', task: 'do a', dependsOn: [] },
-        { id: 'm', owner: 'malware', task: 'do m', dependsOn: [], reviewsChangesOf: ['a'], added: true },
+        { id: 'a', owner: 'backend', ownerName: names.get('backend'), task: 'do a', dependsOn: [] },
+        { id: 'm', owner: 'malware', ownerName: names.get('malware'), task: 'do m', dependsOn: [], reviewsChangesOf: ['a'], added: true },
       ],
     });
   });
 
   it('sends usage without a cost when none is known', () => {
-    expect(teamEventForView({ type: 'usage', total: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } })).toEqual({ type: 'usage', totalTokens: 2 });
-  });
-});
-
-describe('progressLine', () => {
-  it('names the agent and the task', () => {
-    expect(progressLine({ type: 'planning' }, names)).toBe('The supervisor is planning the work...');
-    expect(progressLine({ type: 'plan', tasks: [task('a', 'qa')], risks: [] }, names)).toBe('Plan ready: 1 task.');
-    expect(progressLine({ type: 'taskStart', task: task('a', 'qa', 'write tests') }, names)).toBe(`${names.get('qa')} started: write tests`);
-    expect(progressLine({ type: 'taskEnd', outcome: { task: task('a', 'qa'), status: 'failed' } }, names)).toBe(`${names.get('qa')}: failed.`);
-    expect(progressLine({ type: 'usage', total: { promptTokens: 0, completionTokens: 0, totalTokens: 0 } }, names)).toBeUndefined();
+    expect(teamEventForView({ type: 'usage', total: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } }, names)).toEqual({ type: 'usage', totalTokens: 2 });
   });
 });
 

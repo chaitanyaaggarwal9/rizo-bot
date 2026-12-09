@@ -337,7 +337,7 @@
       card.appendChild(header);
       card.appendChild(body);
       activeTurn.transcriptEl.appendChild(card);
-      activeTurn.toolLines.set(callId, { card, body });
+      activeTurn.toolLines.set(callId, { card, body, hasDiff });
       // Surfaces "what's it doing right now" at a glance, without opening
       // a card.
       activeTurn.currentAction = title || label;
@@ -345,12 +345,21 @@
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
-    function handleToolEnd(turnId, callId, ok, resultDetail) {
+    function handleToolEnd(turnId, callId, ok, resultDetail, notApplied) {
       if (!activeTurn || activeTurn.id !== turnId) return;
       const entry = activeTurn.toolLines.get(callId);
       if (!entry) return;
       entry.card.classList.remove('running');
       if (!ok) entry.card.classList.add('failed');
+      // A change that failed, was refused or rejected, or came after Stop
+      // was never applied: its diff closes and says so, rather than reading
+      // as a change that happened.
+      if ((notApplied || !ok) && entry.hasDiff) {
+        entry.card.classList.remove('expanded');
+        entry.body.hidden = true;
+        const tag = entry.body.querySelector('.toolBodyTag');
+        if (tag) tag.textContent = 'NOT APPLIED';
+      }
 
       if (resultDetail) {
         const block = document.createElement('div');
@@ -365,9 +374,122 @@
         entry.body.appendChild(block);
       }
       // Back to a generic status until the next tool call or text stream
-      // starts.
-      activeTurn.currentAction = 'Thinking…';
+      // starts (in Team mode: which agents are working).
+      activeTurn.currentAction = activeTurn.idleAction || 'Thinking…';
       renderTurnStatus(activeTurn);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    // ---------- Team mode: the agent board ----------
+    // Drawn from 'teamEvent' messages (team/teamSession.ts
+    // teamEventForView). Colours follow the team diagram: a navy
+    // supervisor, cream agent cards, gold independent verification, and
+    // the release gate (red BLOCKED, green HUMAN APPROVAL once it runs).
+    // Agents' text is model-written, so it only ever goes in with
+    // textContent.
+    const TEAM_STATUS_LABELS = { waiting: 'Waiting', working: 'Working', done: 'Done', failed: 'Failed', skipped: 'Skipped', stopped: 'Stopped' };
+
+    function teamDiv(className, text) {
+      const el = document.createElement('div');
+      el.className = className;
+      if (text !== undefined) el.textContent = String(text);
+      return el;
+    }
+
+    function teamBoardFor(turn) {
+      if (turn.team) return turn.team;
+      const board = teamDiv('teamBoard');
+      const supervisor = teamDiv('teamSupervisor');
+      supervisor.appendChild(teamDiv('teamRole', 'AI Engineering Supervisor'));
+      const state = teamDiv('teamState', 'Planning the work…');
+      supervisor.appendChild(state);
+      const notes = teamDiv('teamNotes');
+      const cards = teamDiv('teamCards');
+      const verification = teamDiv('teamVerification');
+      verification.appendChild(teamDiv('teamRole', 'Independent Verification'));
+      verification.appendChild(teamDiv('teamState', 'Not run yet'));
+      const gate = teamDiv('teamGate', 'Release gate: not run yet');
+      board.append(supervisor, notes, cards, verification, gate);
+      turn.el.insertBefore(board, turn.transcriptEl);
+      turn.team = { state, notes, cards, cardsById: new Map(), working: new Map() };
+      return turn.team;
+    }
+
+    function setTeamCardStatus(card, status) {
+      card.el.dataset.status = status;
+      card.statusEl.textContent = TEAM_STATUS_LABELS[status] || status;
+    }
+
+    // On Stop or an error the view lets go of the turn at once, before the
+    // team's last events arrive, so unfinished cards are marked here.
+    function settleTeamBoard(turn) {
+      if (!turn || !turn.team) return;
+      for (const card of turn.team.cardsById.values()) {
+        if (card.el.dataset.status === 'waiting' || card.el.dataset.status === 'working') setTeamCardStatus(card, 'stopped');
+      }
+      turn.team.working.clear();
+    }
+
+    function renderTeamWorking(turn) {
+      const names = [...turn.team.working.values()];
+      turn.idleAction = names.length ? names.join(', ') + (names.length === 1 ? ' is working' : ' are working') : 'Team working';
+      turn.currentAction = turn.idleAction;
+      renderTurnStatus(turn);
+    }
+
+    function handleTeamEvent(turnId, ev) {
+      if (!activeTurn || activeTurn.id !== turnId || !ev || typeof ev !== 'object') return;
+      const turn = activeTurn;
+      const team = teamBoardFor(turn);
+      if (ev.type === 'planning') {
+        turn.idleAction = 'The supervisor is planning';
+        turn.currentAction = turn.idleAction;
+        renderTurnStatus(turn);
+      } else if (ev.type === 'plan' && Array.isArray(ev.tasks)) {
+        team.state.textContent = 'Plan: ' + ev.tasks.length + (ev.tasks.length === 1 ? ' task' : ' tasks');
+        if (Array.isArray(ev.risks) && ev.risks.length) team.notes.appendChild(teamDiv('teamNote', 'Risks: ' + ev.risks.join('; ')));
+        for (const task of ev.tasks) {
+          const el = teamDiv('teamCard');
+          const head = teamDiv('teamCardHead');
+          head.appendChild(teamDiv('teamAgent', task.ownerName || task.owner));
+          const statusEl = teamDiv('teamStatus');
+          head.appendChild(statusEl);
+          el.appendChild(head);
+          const taskEl = teamDiv('teamTask', task.task);
+          // Cards show four lines; the whole task is on hover.
+          taskEl.title = taskEl.textContent;
+          el.appendChild(taskEl);
+          if (Array.isArray(task.reviewsChangesOf) && task.reviewsChangesOf.length) {
+            el.appendChild(teamDiv('teamDeps', (task.added ? 'Added by Rizo. ' : '') + 'Reviews every change, after: ' + task.reviewsChangesOf.join(', ')));
+          } else if (Array.isArray(task.dependsOn) && task.dependsOn.length) {
+            el.appendChild(teamDiv('teamDeps', 'After: ' + task.dependsOn.join(', ')));
+          }
+          const resultEl = teamDiv('teamResult');
+          el.appendChild(resultEl);
+          team.cards.appendChild(el);
+          const card = { el, statusEl, resultEl, ownerName: task.ownerName || task.owner };
+          setTeamCardStatus(card, 'waiting');
+          team.cardsById.set(String(task.id), card);
+        }
+        renderTeamWorking(turn);
+      } else if (ev.type === 'taskStart') {
+        const card = team.cardsById.get(String(ev.taskId));
+        if (!card) return;
+        setTeamCardStatus(card, 'working');
+        team.working.set(String(ev.taskId), card.ownerName);
+        renderTeamWorking(turn);
+      } else if (ev.type === 'taskEnd') {
+        const card = team.cardsById.get(String(ev.taskId));
+        if (!card) return;
+        if (!TEAM_STATUS_LABELS[ev.status]) return;
+        setTeamCardStatus(card, ev.status);
+        card.resultEl.textContent = ev.summary || ev.reason || '';
+        card.resultEl.title = card.resultEl.textContent;
+        team.working.delete(String(ev.taskId));
+        renderTeamWorking(turn);
+      } else if (ev.type === 'note' && typeof ev.text === 'string') {
+        team.notes.appendChild(teamDiv('teamNote', ev.text));
+      }
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
 
@@ -858,14 +980,21 @@
     // dispatchNextQueued() without duplicating this.
     // Act: the model may change files and run commands (with approval).
     // Plan: it only reads and proposes a plan, then "Run this plan" acts.
+    // Team: the agent team plans and does the work (with approval).
+    // The button cycles Act, Plan, Team.
+    const COMPOSER_MODES = ['act', 'plan', 'team'];
+    const MODE_LABELS = { act: 'Act', plan: 'Plan', team: 'Team' };
     let composerMode = 'act';
     const modeBtn = document.getElementById('modeBtn');
     function setComposerMode(mode) {
-      composerMode = mode === 'plan' ? 'plan' : 'act';
-      modeBtn.textContent = composerMode === 'plan' ? 'Plan' : 'Act';
+      composerMode = COMPOSER_MODES.includes(mode) ? mode : 'act';
+      modeBtn.textContent = MODE_LABELS[composerMode];
       modeBtn.classList.toggle('planMode', composerMode === 'plan');
+      modeBtn.classList.toggle('teamMode', composerMode === 'team');
     }
-    modeBtn.addEventListener('click', () => setComposerMode(composerMode === 'plan' ? 'act' : 'plan'));
+    modeBtn.addEventListener('click', () =>
+      setComposerMode(COMPOSER_MODES[(COMPOSER_MODES.indexOf(composerMode) + 1) % COMPOSER_MODES.length]),
+    );
 
     // Bubbles of recent turns by id, for buttons that arrive after the
     // turn ended (undo on a stopped or failed reply).
@@ -966,6 +1095,7 @@
       if (activeTurn) {
         const turn = activeTurn;
         vscode.postMessage({ type: 'cancel', turnId: turn.id });
+        settleTeamBoard(turn);
         stopTurnStatusTimer(turn);
         turn.statusEl.remove();
         const stoppedEl = document.createElement('div');
@@ -1101,7 +1231,9 @@
       if (msg.type === 'toolStart') {
         handleToolStart(msg.turnId, msg.callId, msg.label, msg.title, msg.detail, msg.diffOld, msg.diffNew, msg.isNewFile);
       } else if (msg.type === 'toolEnd') {
-        handleToolEnd(msg.turnId, msg.callId, msg.ok, msg.resultDetail);
+        handleToolEnd(msg.turnId, msg.callId, msg.ok, msg.resultDetail, msg.notApplied === true);
+      } else if (msg.type === 'teamEvent') {
+        handleTeamEvent(msg.turnId, msg.event);
       } else if (msg.type === 'textDelta') {
         handleTextDelta(msg.turnId, msg.text);
       } else if (msg.type === 'textReset') {
@@ -1131,9 +1263,10 @@
         renderTurnStatus(activeTurn);
       } else if (msg.type === 'error') {
         const turn = activeTurn;
+        settleTeamBoard(turn);
         stopTurnStatusTimer(turn);
         activeTurn = null;
-        if (turn.toolLines.size > 0 || turn.hasText) {
+        if (turn.toolLines.size > 0 || turn.hasText || turn.team) {
           // Keep what already happened (tool cards, applied diffs, partial
           // text) visible and add the error below it, so it's clear which
           // changes were made before things went wrong.

@@ -27,6 +27,7 @@ website/
     ├── logo-word-light.png, logo-word-dark.png, logo-full.png, mascot.png
     ├── rizo-agent.png       The chat panel during a task
     ├── rizo-team.png        A finished Team mode run with its release gate
+    ├── rizo-team.mp4        The same run as a 24-second loop (poster: rizo-team.png)
     └── rizo-providers.png   The new-chat provider picker
 ```
 
@@ -41,7 +42,7 @@ website/
 - **Claims must be true.** Model names, versions, feature lists and test
   counts must match the code and releases. Rizo is source-available
   (Apache 2.0 + Commons Clause); Rizo Lang is open source (Apache 2.0).
-- **Screenshots are real.** `rizo-agent.png`, `rizo-team.png` and `rizo-providers.png` are
+- **Screenshots are real.** `rizo-agent.png`, `rizo-team.png`, `rizo-team.mp4` and `rizo-providers.png` are
   renders of the extension's actual `media/chat.html`, `chat.css` and
   `chat.js` with a sample conversation. Retake them when the chat view
   changes.

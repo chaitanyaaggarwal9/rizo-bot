@@ -82,7 +82,7 @@ jobs:
           node-version-file: .nvmrc
       # Node's built-in test runner: the website has no dependencies.
       # Resend is faked in the tests, so no email is sent.
-      - run: node --test test/
+      - run: node --test "test/*.test.mjs"
 
   e2e:
     name: End-to-end (real VS Code)

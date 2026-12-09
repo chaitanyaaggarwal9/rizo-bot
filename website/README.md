@@ -91,7 +91,7 @@ In Google Analytics, turn off **Enhanced measurement → Form interactions**
 for the web stream, so GA doesn't record form starts and submits.
 
 The tests use Node's built-in runner and a fake Resend, so they never
-send email: `node --test website/test/`. CI runs them.
+send email: `node --test "website/test/*.test.mjs"`. CI runs them.
 
 ## Local preview
 

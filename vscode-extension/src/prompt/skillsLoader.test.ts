@@ -97,11 +97,12 @@ describe('Rizo Lang skill', () => {
     expect(selectSkillFiles('add a Post model to app.rz', 'general', undefined, { rizoLangProject: true })).toEqual([]);
   });
 
-  it('bundles the Rizo Lang 0.6.0 compact spec with its license notice', () => {
+  it('bundles the Rizo Lang 0.7.0 compact spec with its license notice', () => {
     const text = fs.readFileSync(path.join(skillsDir, RIZOLANG_SKILL), 'utf-8');
-    expect(text).toContain('docs/SPEC-COMPACT.md at tag v0.6.0');
+    expect(text).toContain('docs/SPEC-COMPACT.md at tag v0.7.0');
     expect(text).toContain('Apache License, Version 2.0');
-    expect(text).toContain('# Rizo Lang (compact spec, v0.6)');
+    expect(text).toContain('# Rizo Lang (compact spec, v0.7)');
+    expect(text).toContain('`site "My App" color teal');
     expect(text).toContain('rizolang audit');
     // The spec plus Rizo's notes: still small enough for small models.
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(12_000);

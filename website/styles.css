@@ -171,6 +171,18 @@ section.first { border-top: 0; padding-top: 72px; }
 .frame-bar i { width: 11px; height: 11px; border-radius: 50%; background: #3a3a3a; display: block; }
 .frame-bar span { margin-left: 10px; font: 12px var(--mono); color: #8a8a8a; }
 .frame img { width: 100%; }
+/* Team mode animation: a muted looping video, started by site.js unless
+   the visitor prefers reduced motion; the poster is the still image. */
+.anim { position: relative; }
+.anim video { display: block; width: 100%; height: auto; }
+.anim-toggle {
+  position: absolute; top: 10px; right: 10px; padding: 5px 12px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(15, 18, 18, 0.78); color: #fff;
+  font: 500 12px var(--sans); cursor: pointer;
+}
+.anim-toggle:hover { background: rgba(15, 18, 18, 0.92); }
+/* In a screenshot frame, the button sits in the frame's title bar. */
+.frame .anim-toggle { top: -30px; right: 12px; padding: 3px 11px; }
 .caption { margin-top: 14px; font-size: 14px; color: var(--muted); }
 
 /* ---------- code ---------- */

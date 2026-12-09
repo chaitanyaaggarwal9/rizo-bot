@@ -21,6 +21,29 @@
     });
   }
 
+  // ---------- Team mode animation ----------
+  // Plays only when the visitor hasn't asked for reduced motion, and always
+  // with a Pause button (WCAG 2.2.2). Without JavaScript the poster, the
+  // still screenshot, stays.
+  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document.querySelectorAll('video[data-anim]').forEach(function (video) {
+    var btn = video.parentNode.querySelector('.anim-toggle');
+    if (!btn) return;
+    var show = function () {
+      var paused = video.paused;
+      btn.textContent = paused ? 'Play' : 'Pause';
+      btn.setAttribute('aria-label', (paused ? 'Play' : 'Pause') + ' the Team mode animation');
+    };
+    btn.addEventListener('click', function () {
+      if (video.paused) { video.play().catch(function () {}); } else { video.pause(); }
+    });
+    video.addEventListener('play', show);
+    video.addEventListener('pause', show);
+    btn.hidden = false;
+    show();
+    if (!reduceMotion) video.play().catch(show);
+  });
+
   // ---------- copy buttons ----------
   document.querySelectorAll('[data-copy]').forEach(function (btn) {
     btn.addEventListener('click', function () {

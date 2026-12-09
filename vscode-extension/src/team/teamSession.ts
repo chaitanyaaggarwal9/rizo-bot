@@ -23,6 +23,7 @@ import { FILE_WRITE_TOOLS } from '../tools/toolAccess';
 import type { AgentDefinition } from './agentDefinition';
 import { agentWriteRefusal, AgentRunResult, runAgent, RunAgentOptions } from './runAgent';
 import type { PlanTask, TeamEvent, TeamRunOptions, TeamRunResult, TaskStatus } from './teamRun';
+import type { GateResult, Verdict } from './gate';
 
 export interface AgentRunnerDeps {
   teamRules: string;
@@ -155,7 +156,10 @@ function stringList(v: unknown): string[] {
 // What the chat shows (and saves) as the team's reply: one line per task
 // with what the agent reported, then what is still open. The model wrote
 // the summaries, so they are clipped and kept on one line.
-export function summarizeTeamRun(result: TeamRunResult, agents: readonly AgentDefinition[]): string {
+// gate: the release gate's result, 'no changes' when the team changed
+// no files (no gate needed), or undefined when it didn't run (Stop, an
+// error, or no plan).
+export function summarizeTeamRun(result: TeamRunResult, agents: readonly AgentDefinition[], gate?: GateResult | 'no changes'): string {
   const names = new Map(agents.map((a) => [a.id, a.name]));
   const lines: string[] = [];
   const done = result.outcomes.filter((o) => o.status === 'done').length;
@@ -180,7 +184,7 @@ export function summarizeTeamRun(result: TeamRunResult, agents: readonly AgentDe
     if (notTested.length) lines.push(`   Not tested: ${clip(notTested.join('; '), 300)}`);
   });
   if (result.risks.length) lines.push('', `Risks the supervisor noted: ${clip(result.risks.join('; '))}`);
-  lines.push('', 'Independent verification and the release gate have not run yet. Review the changes before you rely on them.');
+  lines.push('', ...gateLines(gate));
   return lines.join('\n');
 }
 
@@ -249,4 +253,27 @@ export function teamBackground(b: { summary?: string; recent: { role: string; te
     parts.push(`Recent messages in this chat, oldest first:\n${recent.map((m) => `${m.role}: ${cut(m.text.trim(), MAX_BACKGROUND_MESSAGE_CHARS)}`).join('\n\n')}`);
   }
   return parts.length ? parts.join('\n\n') : undefined;
+}
+
+// ---------- the release gate in the reply ----------
+
+export const VERDICT_LABEL: Record<Verdict, string> = {
+  BLOCKED: 'BLOCKED',
+  CONDITIONAL: 'CONDITIONAL: a person must accept the conditions below',
+  READY_FOR_HUMAN_APPROVAL: 'READY FOR HUMAN APPROVAL: you decide whether to release it',
+};
+const MAX_GATE_REASONS = 10;
+
+function gateLines(gate: GateResult | 'no changes' | undefined): string[] {
+  if (gate === 'no changes') return ['No files were changed, so no release gate was needed.'];
+  if (!gate) return ['Independent verification and the release gate did not run. Review any changes before you rely on them.'];
+  const lines = [`**Release gate: ${VERDICT_LABEL[gate.verdict]}.**`];
+  if (gate.checks.length) lines.push(`Checks: ${gate.checks.map((c) => `${c.name} ${c.status}`).join(', ')}.`);
+  for (const r of gate.reasons.slice(0, MAX_GATE_REASONS)) lines.push(`- ${clip(r, 300)}`);
+  if (gate.reasons.length > MAX_GATE_REASONS) lines.push(`- and ${gate.reasons.length - MAX_GATE_REASONS} more`);
+  const said = gate.verifier?.output?.summary;
+  if (typeof said === 'string' && said.trim()) lines.push(`Verifier: ${clip(said)}`);
+  const conditions = stringList(gate.verifier?.output?.conditions);
+  if (conditions.length) lines.push(`Conditions: ${clip(conditions.join('; '), 600)}`);
+  return lines;
 }

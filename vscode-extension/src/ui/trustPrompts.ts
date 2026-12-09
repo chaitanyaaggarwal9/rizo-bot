@@ -159,3 +159,43 @@ export async function approvedProjectNotes(
   }
   return ''; // dismissed: not used, asked again next time
 }
+
+const GATE_CHECKS_KEY = 'rizo.gateChecksDecision';
+
+// The project's release-gate checks (.rizo/gate.json) run commands the
+// repository chose, so the user sees each one and decides once per
+// version of the file. A changed file asks again. Dismissing the dialog
+// skips them this time only.
+export async function approvedGateChecks(
+  context: vscode.ExtensionContext,
+  fileText: string,
+  commands: { name: string; command: string }[],
+  filePath: string,
+): Promise<boolean> {
+  const fingerprint = contentFingerprint(fileText);
+  const saved = context.workspaceState.get<NotesDecision>(GATE_CHECKS_KEY);
+  if (saved && saved.fingerprint === fingerprint) return saved.use;
+
+  const list = commands.map((c) => `${c.name}: ${c.command}`).join('\n');
+  const choice = await vscode.window.showInformationMessage(
+    saved
+      ? "This project's release-gate checks (.rizo/gate.json) have changed. Run the new checks after team runs?"
+      : 'This project has release-gate checks (.rizo/gate.json). Run them after team runs?',
+    {
+      modal: true,
+      detail: `They run these commands in your workspace:\n\n${list}\n\nThe repository chose them, so only allow them if you trust it. Rizo asks again if the file changes.`,
+    },
+    'Run them',
+    "Don't run them",
+    'Open the file',
+  );
+  if (choice === 'Open the file') {
+    await vscode.window.showTextDocument(vscode.Uri.file(filePath), { preview: true });
+    return false; // not run this time; asked again next time
+  }
+  if (choice === 'Run them' || choice === "Don't run them") {
+    await context.workspaceState.update(GATE_CHECKS_KEY, { fingerprint, use: choice === 'Run them' });
+    return choice === 'Run them';
+  }
+  return false; // dismissed: not run, asked again next time
+}

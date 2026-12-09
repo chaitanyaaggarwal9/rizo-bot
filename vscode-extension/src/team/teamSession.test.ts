@@ -12,7 +12,8 @@ import { TOOLS } from '../tools/tools';
 import { AgentDefinition, listSkillFiles, loadAgentDefinitions } from './agentDefinition';
 import type { AgentRunResult } from './runAgent';
 import type { PlanTask, TeamRunResult } from './teamRun';
-import { AgentRunnerDeps, makeAgentRunner, summarizeTeamRun, teamBackground, teamEventForView, withCost } from './teamSession';
+import type { GateResult } from './gate';
+import { AgentRunnerDeps, makeAgentRunner, summarizeTeamRun, teamBackground, teamEventForView, VERDICT_LABEL, withCost } from './teamSession';
 
 const root = path.resolve(__dirname, '..', '..');
 const skillsDir = path.join(root, 'skills');
@@ -273,8 +274,39 @@ describe('summarizeTeamRun', () => {
     expect(text).toContain('Not tested: load');
     expect(text).toContain(`2. **Skipped**, ${names.get('malware')} (added by Rizo: every change gets this review): scan\n   no writer ran`);
     expect(text).toContain('Risks the supervisor noted: token reuse');
-    expect(text).toContain('Independent verification and the release gate have not run yet.');
+    expect(text).toContain('Independent verification and the release gate did not run. Review any changes before you rely on them.');
     expect(text).not.toContain('—');
+  });
+
+  it('reports the release gate verdict', () => {
+    const gate: GateResult = {
+      verdict: 'BLOCKED',
+      reasons: ['check "tests" failed', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8', 'r9', 'r10', 'r11'],
+      checks: [
+        { name: 'tests', command: 'npm test', status: 'failed', exitCode: 1, output: '' },
+        { name: 'lint', command: 'npm run lint', status: 'passed', exitCode: 0, output: '' },
+      ],
+      scanFindings: [],
+      verifier: res({ verdict: 'CONDITIONAL', summary: 'tests fail', conditions: ['fix tests'] }, 'x'),
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      allCostsReported: true,
+    } as unknown as GateResult;
+    const ran = base({ plan: [task('a', 'backend', 'add login')], outcomes: [{ task: task('a', 'backend', 'add login'), status: 'done', result: res({ summary: 'ok' }) }] });
+    const text = summarizeTeamRun(ran, team.agents, gate);
+    expect(text).toContain(`**Release gate: ${VERDICT_LABEL.BLOCKED}.**`);
+    expect(text).toContain('- check "tests" failed');
+    expect(text).toContain('- r10');
+    expect(text).not.toContain('- r11');
+    expect(text).not.toContain('did not run');
+    expect(text).toContain('Checks: tests failed, lint passed.');
+    expect(text).toContain('- and 1 more');
+    expect(text).toContain('Verifier: tests fail');
+    expect(text).toContain('Conditions: fix tests');
+    const none = summarizeTeamRun(ran, team.agents, 'no changes');
+    expect(none).toContain('No files were changed, so no release gate was needed.');
+    for (const v of ['CONDITIONAL', 'READY_FOR_HUMAN_APPROVAL'] as const) {
+      expect(summarizeTeamRun(ran, team.agents, { ...gate, verdict: v, reasons: [] })).toContain(`**Release gate: ${VERDICT_LABEL[v]}.**`);
+    }
   });
 
   it('explains a run that stopped before any work', () => {

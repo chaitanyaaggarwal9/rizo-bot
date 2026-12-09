@@ -247,7 +247,7 @@ export interface LoadResult {
 // swapped in between. O_NOFOLLOW refuses a symlink (where the platform
 // has it), and only a regular file under the size cap is read: never a
 // FIFO or device that would block.
-function readCapped(file: string, max: number): string {
+export function readCapped(file: string, max: number): string {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   try {
     const stat = fs.fstatSync(fd);

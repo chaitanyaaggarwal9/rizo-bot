@@ -250,7 +250,7 @@ export function addMandatoryReviews(tasks: readonly PlanTask[], agents: readonly
 
 // ---------- run ----------
 
-function addUsage(a: Usage, b: Usage): Usage {
+export function addUsage(a: Usage, b: Usage): Usage {
   const sum: Usage = {
     promptTokens: a.promptTokens + b.promptTokens,
     completionTokens: a.completionTokens + b.completionTokens,

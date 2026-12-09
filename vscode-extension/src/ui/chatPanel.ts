@@ -10,9 +10,11 @@ import { detectTaskType, TaskType } from '../routing/modelRouter';
 import { freeChainForTaskType } from '../models/freeModels';
 import { loadSkillsContent } from '../prompt/skillsLoader';
 import { mentionsRizoLang } from '../prompt/skillKeywords';
-import { ToolDefinition, TOOLS, executeTool, summarizeToolCall, summarizeToolResult, toolRoots } from '../tools/tools';
+import { ToolDefinition, TOOLS, executeTool, runCheckCommand, summarizeToolCall, summarizeToolResult, toolRoots } from '../tools/tools';
 import { listSkillFiles, loadAgentDefinitions, validateTeam } from '../team/agentDefinition';
-import { runTeam } from '../team/teamRun';
+import { addUsage, runTeam, TeamRunResult } from '../team/teamRun';
+import { GateFileState, GateResult, parseGateFile, runGate } from '../team/gate';
+import { readChangedFile, readGateFile } from '../team/gateFiles';
 import { DEFAULT_MAX_TEAM_COST_USD, makeAgentRunner, summarizeTeamRun, teamBackground, teamEventForView } from '../team/teamSession';
 import { expandSlashCommand } from '../prompt/slashCommands';
 import { loadProjectInstructions, projectInstructionsPath } from '../prompt/projectInstructions';
@@ -54,7 +56,7 @@ import {
   sumThreadCost,
 } from '../storage/threadStore';
 import { frameProjectNotes, isValidThreadId } from '../safety/permissions';
-import { approvedProjectNotes, getFolderGrants, requestFolderGrants } from './trustPrompts';
+import { approvedGateChecks, approvedProjectNotes, getFolderGrants, requestFolderGrants } from './trustPrompts';
 import { connectedProviderCatalog, getConnectedProvider } from './connectedProviders';
 import { buildChatHtml, openRouterProviderCatalog } from './webviewHtml';
 import { IncomingAttachment, isIncomingAttachment, readAttachmentFile, gitignoreExcludeGlobs } from '../agent/attachments';
@@ -1224,18 +1226,11 @@ export class ChatPanel {
       return id;
     };
 
-    const result = await runTeam({
-      request: t.request,
-      agents: team.agents,
-      signal: t.signal,
-      maxCostUsd,
-      planningContext: t.background,
-      isFatal: t.isFatal,
-      onEvent: (e) => {
-        this.post({ type: 'teamEvent', turnId: t.turnId, event: teamEventForView(e, names) });
-        if (e.type === 'usage') this.post({ type: 'turnUsage', turnId: t.turnId, totalTokens: e.total.totalTokens });
-      },
-      runAgent: makeAgentRunner({
+    // A command an agent ran may have changed files the checkpoint never
+    // saw, so the release gate must still run (gate.ts commandsRan).
+    let commandsRan = false;
+    // One runner for the team and for the verifier after it.
+    const runAgent = makeAgentRunner({
         teamRules: team.teamRules,
         skillsDir: t.skillsDir,
         roots,
@@ -1248,7 +1243,9 @@ export class ChatPanel {
         estimateCost: t.estimate,
         isFatal: t.isFatal,
         onToolStart: (_task, agent, call) => t.showToolStart(call, callId(call), `${agent.name}: `),
-        onToolEnd: (_task, _agent, call, ok, res) =>
+        onToolEnd: (_task, _agent, call, ok, res) => {
+          // Counted even when it failed: a command can write files and then fail.
+          if (call.function.name === 'run_command' && !/^(User rejected|Stopped:)/.test(res)) commandsRan = true;
           this.post({
             type: 'toolEnd',
             turnId: t.turnId,
@@ -1256,32 +1253,138 @@ export class ChatPanel {
             ok,
             notApplied: writeNotApplied(call.function.name, res),
             resultDetail: summarizeToolResult(res),
-          }),
-      }),
+          });
+        },
+    });
+    const result = await runTeam({
+      request: t.request,
+      agents: team.agents,
+      signal: t.signal,
+      maxCostUsd,
+      planningContext: t.background,
+      isFatal: t.isFatal,
+      onEvent: (e) => {
+        this.post({ type: 'teamEvent', turnId: t.turnId, event: teamEventForView(e, names) });
+        if (e.type === 'usage') this.post({ type: 'turnUsage', turnId: t.turnId, totalTokens: e.total.totalTokens });
+      },
+      runAgent,
     });
 
     // The provider refused the key: handled like any turn's auth error by
     // runTurn's catch. Files already changed can still be undone.
-    if (result.fatalError) {
+    const failFatal = (err: unknown): never => {
       this.saveTurnCheckpoint(t.checkpoint, t.turnId, true);
       // What the team spent before the key was refused still counts in
       // the day and month totals; the turn itself is saved as an error.
       if (result.usage.totalTokens > 0) {
         recordUsage(this.context, result.usage.totalTokens, result.usage.cost ?? t.estimate(result.usage, t.model));
       }
-      throw result.fatalError;
+      throw err;
+    };
+    if (result.fatalError) failFatal(result.fatalError);
+
+    // Independent verification and the release gate, for a run that made
+    // a plan and was not stopped. A run that changed nothing needs no gate.
+    let gate: GateResult | 'no changes' | undefined;
+    if (result.plan.length && !t.signal.aborted) {
+      const changed = t.checkpoint.paths;
+      if (!changed.length && !commandsRan) {
+        gate = 'no changes';
+        this.post({ type: 'teamEvent', turnId: t.turnId, event: { type: 'noGate' } });
+      } else {
+        const verifier = team.agents.find((a) => a.id === 'verifier');
+        gate = await this.runReleaseGate({
+          turnId: t.turnId,
+          root: roots[0],
+          team: result,
+          changed,
+          commandsRan,
+          signal: t.signal,
+          isFatal: t.isFatal,
+          runVerifier: async (evidence) => {
+            if (!verifier) throw new Error('the team has no verifier agent');
+            if (maxCostUsd > 0 && (result.usage.cost ?? 0) >= maxCostUsd) {
+              throw new Error(`the $${maxCostUsd} cost limit was reached before verification`);
+            }
+            const task = "Verify the team's work on this request and give one release verdict.";
+            const request = t.request.length > 4000 ? `${t.request.slice(0, 4000)}... (cut)` : t.request;
+            return runAgent(verifier, `${task}\n\nRequest: ${request}`, evidence, {
+              id: 'verify',
+              owner: verifier.id,
+              task,
+              acceptanceCriteria: [],
+              dependsOn: [],
+            });
+          },
+        }).catch((err) => failFatal(err));
+      }
     }
-    const runs = [result.supervisor, ...result.outcomes.map((o) => o.result)].filter((r): r is AgentRunResult => !!r);
+    const gateRun = gate && gate !== 'no changes' ? gate : undefined;
+    const usage = gateRun ? addUsage(result.usage, gateRun.usage) : result.usage;
+    if (gateRun) this.post({ type: 'turnUsage', turnId: t.turnId, totalTokens: usage.totalTokens });
+    const runs = [result.supervisor, ...result.outcomes.map((o) => o.result), gateRun?.verifier].filter(
+      (r): r is AgentRunResult => !!r,
+    );
     return {
-      reply: summarizeTeamRun(result, team.agents),
-      completedNormally: !result.stoppedReason,
+      reply: summarizeTeamRun(result, team.agents, gate),
+      completedNormally: !result.stoppedReason && !t.signal.aborted,
       answeredBy: t.model,
-      usage: result.usage,
-      allCostsReported: result.allCostsReported,
+      usage,
+      allCostsReported: result.allCostsReported && (gateRun ? gateRun.allCostsReported : true),
       madeToolCall: runs.some((r) => r.loop.madeToolCall),
       madeMutatingCall: runs.some((r) => r.loop.madeMutatingCall),
       maxConsecutiveToolErrors: Math.max(0, ...runs.map((r) => r.loop.maxConsecutiveToolErrors)),
     };
+  }
+
+  // The release gate after a team run that changed files: the project's
+  // checks from .rizo/gate.json (run only with the user's OK), a malware
+  // scan of the changed files and the verifier agent's verdict.
+  private async runReleaseGate(g: {
+    turnId: string;
+    root: string;
+    team: TeamRunResult;
+    changed: string[];
+    commandsRan: boolean;
+    signal: AbortSignal;
+    isFatal: (err: unknown) => boolean;
+    runVerifier: (evidence: string) => Promise<AgentRunResult>;
+  }): Promise<GateResult> {
+    let gateFile: GateFileState = { status: 'none' };
+    const read = readGateFile(g.root);
+    if (read.status === 'error') gateFile = { status: 'invalid', errors: [read.error] };
+    else if (read.status === 'found') {
+      const parsed = parseGateFile(read.text);
+      if (parsed.errors.length) gateFile = { status: 'invalid', errors: parsed.errors };
+      else {
+        const ok = await approvedGateChecks(this.context, read.text, parsed.checks, read.path);
+        gateFile = ok ? { status: 'used', checks: parsed.checks } : { status: 'declined' };
+      }
+    }
+    // The gate and its evidence use workspace-relative paths, with the
+    // folder's name when several are open; two files that would still
+    // share a name keep their full path, so none goes unscanned.
+    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+    const absByRel = new Map<string, string>();
+    for (const abs of g.changed) {
+      const rel = vscode.workspace.asRelativePath(abs, multiRoot);
+      absByRel.set(absByRel.has(rel) ? abs : rel, abs);
+    }
+    return runGate({
+      team: g.team,
+      changedFiles: [...absByRel.keys()],
+      gateFile,
+      runCheck: (c) => runCheckCommand(c.command, c.timeoutSeconds, g.signal),
+      readChangedFile: (rel) => {
+        const abs = absByRel.get(rel);
+        return abs ? readChangedFile(abs) : undefined;
+      },
+      runVerifier: g.runVerifier,
+      commandsRan: g.commandsRan,
+      isFatal: g.isFatal,
+      signal: g.signal,
+      onEvent: (e) => this.post({ type: 'teamEvent', turnId: g.turnId, event: e }),
+    });
   }
 
   // Saves the reply's snapshots (if it changed any files) and returns the

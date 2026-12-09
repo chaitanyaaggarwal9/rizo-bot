@@ -10,6 +10,7 @@ import { destructiveReasons } from '../safety/destructiveCommands';
 import { capOutput, filterEnvironment } from '../safety/commandPolicy';
 import { scanDangerousPatterns } from '../safety/dangerousPatterns';
 import { redactSecrets } from '../safety/outputRedaction';
+import type { CheckRun } from '../team/gate';
 import { hasShellControl, isProtectedPath, isSecretFile, matchesAutoApprove } from '../safety/permissions';
 import {
   looksBinary,
@@ -668,7 +669,7 @@ function killProcessTree(child: ChildProcess): void {
   }, 2000).unref();
 }
 
-function runShell(command: string, cwd: string, env: Record<string, string>, signal?: AbortSignal): Promise<CommandResult> {
+function runShell(command: string, cwd: string, env: Record<string, string>, signal?: AbortSignal, timeoutMs = COMMAND_TIMEOUT_MS): Promise<CommandResult> {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -701,7 +702,7 @@ function runShell(command: string, cwd: string, env: Record<string, string>, sig
     const timer = setTimeout(() => {
       timedOut = true;
       killProcessTree(child);
-    }, COMMAND_TIMEOUT_MS);
+    }, timeoutMs);
     // Stop ends the command and everything it started.
     let stopped = false;
     const onAbort = () => {
@@ -721,6 +722,24 @@ function runShell(command: string, cwd: string, env: Record<string, string>, sig
     child.on('error', (err) => finish({ code: null, signal: null, spawnError: err.message }));
     child.on('close', (code, signal) => finish({ code, signal }));
   });
+}
+
+// One check of the release gate (team/gate.ts), which the user already
+// allowed as part of .rizo/gate.json. Runs like an agent command: in the
+// primary workspace folder, without credential variables, output redacted
+// and capped, ended by Stop; with the check's own time limit.
+export async function runCheckCommand(command: string, timeoutSeconds: number, signal?: AbortSignal): Promise<CheckRun> {
+  const allow = vscode.workspace.getConfiguration('rizo').get<string[]>('permissions.passEnvironmentVariables', []);
+  const { env } = filterEnvironment(process.env, Array.isArray(allow) ? allow : []);
+  const r = await runShell(command, getWorkspaceRoot(), env, signal, timeoutSeconds * 1000);
+  const output = [r.stdout, r.stderr].filter(Boolean).join('\n');
+  return {
+    exitCode: r.code,
+    output: capOutput(redactSecrets(output)),
+    ...(r.timedOut ? { timedOut: true } : {}),
+    ...(r.stopped ? { stopped: true } : {}),
+    ...(r.spawnError ? { spawnError: r.spawnError } : {}),
+  };
 }
 
 async function runCommand(context: vscode.ExtensionContext, command: string, signal?: AbortSignal, askingAgent?: string): Promise<string> {

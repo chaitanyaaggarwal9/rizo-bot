@@ -407,11 +407,16 @@
       const cards = teamDiv('teamCards');
       const verification = teamDiv('teamVerification');
       verification.appendChild(teamDiv('teamRole', 'Independent Verification'));
-      verification.appendChild(teamDiv('teamState', 'Not run yet'));
-      const gate = teamDiv('teamGate', 'Release gate: not run yet');
+      const verifyState = teamDiv('teamState', 'Not run yet');
+      verification.appendChild(verifyState);
+      const gate = teamDiv('teamGate');
+      const gateTitle = teamDiv('teamGateTitle', 'Release gate: not run yet');
+      const gateList = document.createElement('ul');
+      gateList.className = 'teamGateList';
+      gate.append(gateTitle, gateList);
       board.append(supervisor, notes, cards, verification, gate);
       turn.el.insertBefore(board, turn.transcriptEl);
-      turn.team = { state, notes, cards, cardsById: new Map(), working: new Map() };
+      turn.team = { state, notes, cards, cardsById: new Map(), working: new Map(), verifyState, gate, gateTitle, gateList };
       return turn.team;
     }
 
@@ -428,6 +433,62 @@
         if (card.el.dataset.status === 'waiting' || card.el.dataset.status === 'working') setTeamCardStatus(card, 'stopped');
       }
       turn.team.working.clear();
+      if (!turn.team.gate.classList.contains('blocked') && !turn.team.gate.classList.contains('conditional') && !turn.team.gate.classList.contains('approval')) {
+        if (turn.team.verifyState.textContent === 'Checking the evidence…') turn.team.verifyState.textContent = 'Stopped';
+        const title = turn.team.gateTitle.textContent;
+        if (title.indexOf('Release gate: running') === 0 || title === 'Release gate: no project checks') turn.team.gateTitle.textContent = 'Release gate: stopped';
+      }
+    }
+
+    // The release gate's verdicts, in the diagram's colours: red BLOCKED,
+    // amber CONDITIONAL, green HUMAN APPROVAL. Even the best verdict
+    // leaves the release to the person.
+    const GATE_VERDICTS = {
+      BLOCKED: { cls: 'blocked', text: 'Release gate: BLOCKED' },
+      CONDITIONAL: { cls: 'conditional', text: 'Release gate: CONDITIONAL. A person must accept the conditions.' },
+      READY_FOR_HUMAN_APPROVAL: { cls: 'approval', text: 'Release gate: READY FOR HUMAN APPROVAL. You decide whether to release it.' },
+    };
+    const GATE_CHECK_LABELS = { passed: 'passed', failed: 'failed', 'not run': 'not run' };
+
+    function addGateItem(team, text) {
+      const li = document.createElement('li');
+      li.textContent = String(text);
+      team.gateList.appendChild(li);
+    }
+
+    function handleGateEvent(turn, team, ev) {
+      if (ev.type === 'noGate') {
+        team.verifyState.textContent = 'Not needed';
+        team.gateTitle.textContent = 'No files changed: no release gate needed';
+      } else if (ev.type === 'gateStart') {
+        const n = Array.isArray(ev.checks) ? ev.checks.length : 0;
+        team.gateTitle.textContent = n ? 'Release gate: running ' + n + (n === 1 ? ' check' : ' checks') : 'Release gate: no project checks';
+        team.gateList.textContent = '';
+        turn.idleAction = 'Running the release gate';
+        turn.currentAction = turn.idleAction;
+        renderTurnStatus(turn);
+      } else if (ev.type === 'checkEnd') {
+        if (!Object.prototype.hasOwnProperty.call(GATE_CHECK_LABELS, ev.status)) return;
+        addGateItem(team, String(ev.name) + ': ' + GATE_CHECK_LABELS[ev.status] + (ev.reason ? ' (' + ev.reason + ')' : ''));
+      } else if (ev.type === 'scanEnd') {
+        const files = Number(ev.files) || 0;
+        const findings = Number(ev.findings) || 0;
+        addGateItem(team, 'Malware scan: ' + files + (files === 1 ? ' file' : ' files') + ', ' + findings + (findings === 1 ? ' finding' : ' findings'));
+      } else if (ev.type === 'verifying') {
+        team.verifyState.textContent = 'Checking the evidence…';
+        turn.idleAction = 'Independent Verification is checking';
+        turn.currentAction = turn.idleAction;
+        renderTurnStatus(turn);
+      } else if (ev.type === 'verdict') {
+        if (!Object.prototype.hasOwnProperty.call(GATE_VERDICTS, ev.verdict)) return;
+        const v = GATE_VERDICTS[ev.verdict];
+        team.verifyState.textContent = typeof ev.summary === 'string' && ev.summary.trim() ? ev.summary : 'Done';
+        team.verifyState.title = team.verifyState.textContent;
+        team.gate.classList.remove('blocked', 'conditional', 'approval');
+        team.gate.classList.add(v.cls);
+        team.gateTitle.textContent = v.text;
+        if (Array.isArray(ev.reasons)) for (const r of ev.reasons.slice(0, 10)) addGateItem(team, r);
+      }
     }
 
     function renderTeamWorking(turn) {
@@ -481,7 +542,7 @@
       } else if (ev.type === 'taskEnd') {
         const card = team.cardsById.get(String(ev.taskId));
         if (!card) return;
-        if (!TEAM_STATUS_LABELS[ev.status]) return;
+        if (!Object.prototype.hasOwnProperty.call(TEAM_STATUS_LABELS, ev.status)) return;
         setTeamCardStatus(card, ev.status);
         card.resultEl.textContent = ev.summary || ev.reason || '';
         card.resultEl.title = card.resultEl.textContent;
@@ -489,6 +550,8 @@
         renderTeamWorking(turn);
       } else if (ev.type === 'note' && typeof ev.text === 'string') {
         team.notes.appendChild(teamDiv('teamNote', ev.text));
+      } else {
+        handleGateEvent(turn, team, ev);
       }
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }

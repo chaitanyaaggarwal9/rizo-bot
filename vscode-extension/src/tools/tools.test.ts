@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as vscode from 'vscode';
-import { executeTool, findSymbolPosition } from './tools';
+import { executeTool, findSymbolPosition, runCheckCommand } from './tools';
 import { createThread, saveThreadMessages } from '../storage/threadStore';
 
 // The find_definition/find_references/call_hierarchy tools themselves
@@ -188,4 +188,48 @@ describe('commands from the agent team', () => {
     await executeTool(alwaysAllowContext, 'run_command', JSON.stringify({ command: 'echo hi' }), []);
     expect(asked).toEqual([]);
   });
+});
+
+describe('runCheckCommand (release-gate checks)', () => {
+  let dir: string;
+  const originalFolders = vscode.workspace.workspaceFolders;
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rizo-check-')));
+    (vscode.workspace as any).workspaceFolders = [{ uri: { fsPath: dir } }];
+  });
+  afterEach(() => {
+    (vscode.workspace as any).workspaceFolders = originalFolders;
+    delete process.env.RIZO_TEST_API_KEY;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('runs in the workspace folder and reports the exit code and output', async () => {
+    const r = await runCheckCommand('pwd; echo oops 1>&2; exit 3', 10);
+    expect(r.exitCode).toBe(3);
+    expect(r.output).toContain(dir);
+    expect(r.output).toContain('oops');
+    expect(r.timedOut).toBeUndefined();
+    expect(r.stopped).toBeUndefined();
+  });
+
+  it('keeps secret environment variables from the check', async () => {
+    process.env.RIZO_TEST_API_KEY = 'not-for-checks';
+    const r = await runCheckCommand('echo "[${RIZO_TEST_API_KEY:-unset}]"', 10);
+    expect(r.exitCode).toBe(0);
+    expect(r.output).toContain('[unset]');
+  });
+
+  it('ends a check that runs past its own timeout', async () => {
+    const r = await runCheckCommand('sleep 20', 1);
+    expect(r.timedOut).toBe(true);
+    expect(r.exitCode).not.toBe(0);
+  }, 10_000);
+
+  it('ends a check on Stop', async () => {
+    const ac = new AbortController();
+    const p = runCheckCommand('sleep 20', 30, ac.signal);
+    setTimeout(() => ac.abort(), 200);
+    const r = await p;
+    expect(r.stopped).toBe(true);
+  }, 10_000);
 });

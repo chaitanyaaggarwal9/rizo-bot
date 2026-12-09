@@ -132,6 +132,21 @@ export interface GateFacts {
   scanFindings: ScanFinding[];
   // Changed files that couldn't be scanned (too large, unreadable).
   unscanned: string[];
+  // An agent ran a command, which may have changed files Rizo did not
+  // record and so did not scan.
+  commandsRan?: boolean;
+}
+
+// The files Malware Protection flagged, from any of its reviews: a flag
+// counts even when the review did not finish.
+export function suspiciousFiles(team: TeamRunResult): string[] {
+  const out: string[] = [];
+  for (const o of team.outcomes) {
+    if (o.task.owner !== 'malware' || !o.task.reviewsChangesOf) continue;
+    const list = o.result?.output?.suspiciousFiles;
+    if (Array.isArray(list)) for (const f of list) if (typeof f === 'string' && f.trim()) out.push(f.trim());
+  }
+  return out;
 }
 
 // What the fixed rules say, before the verifier: the strictest verdict
@@ -144,7 +159,8 @@ export function ruleVerdict(f: GateFacts): { verdict: Verdict; reasons: string[]
     if (c.status === 'failed') blocked.push(`the check "${c.name}" failed${c.reason ? ` (${c.reason})` : ''}`);
     if (c.status === 'not run') conditional.push(`the check "${c.name}" did not run${c.reason ? ` (${c.reason})` : ''}`);
   }
-  const wroteCode = f.changedFiles.length > 0;
+  for (const file of suspiciousFiles(f.team)) blocked.push(`Malware Protection flagged ${file} as suspicious`);
+  const wroteCode = f.changedFiles.length > 0 || !!f.commandsRan;
   for (const reviewer of ['malware', 'security']) {
     const reviews = f.team.outcomes.filter((o) => o.task.owner === reviewer && o.task.reviewsChangesOf);
     if (wroteCode && !reviews.some((o) => o.status === 'done')) blocked.push(`the ${reviewer === 'malware' ? 'Malware Protection' : 'Cybersecurity'} review of the changes did not finish`);
@@ -154,6 +170,7 @@ export function ruleVerdict(f: GateFacts): { verdict: Verdict; reasons: string[]
   if (f.gateFile.status === 'declined') conditional.push(`the project checks in ${GATE_FILE} were not run (not allowed this time)`);
   if (f.gateFile.status === 'invalid') conditional.push(`${GATE_FILE} could not be used: ${f.gateFile.errors.join('; ')}`);
   for (const file of f.unscanned) conditional.push(`${file} could not be scanned`);
+  if (f.commandsRan) conditional.push('agents ran commands, which may have changed files that were not recorded or scanned');
   if (blocked.length) return { verdict: 'BLOCKED', reasons: [...blocked, ...conditional] };
   if (conditional.length) return { verdict: 'CONDITIONAL', reasons: conditional };
   return { verdict: 'READY_FOR_HUMAN_APPROVAL', reasons: [] };
@@ -165,8 +182,15 @@ const MAX_EVIDENCE_CHARS = 60_000;
 const MAX_ANSWER_CHARS = 4_000;
 const MAX_CHECK_OUTPUT_CHARS = 4_000;
 
+const MAX_EVIDENCE_FILES = 200;
+
 function cut(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}\n... (cut)` : text;
+}
+
+// The end of a long output, where test runners put their summary.
+function cutStart(text: string, max: number): string {
+  return text.length > max ? `(cut) ...\n${text.slice(-max)}` : text;
 }
 
 // Everything the verifier gets, as one text it reads as data: the
@@ -174,14 +198,16 @@ function cut(text: string, max: number): string {
 // every agent's answer.
 export function buildEvidence(f: GateFacts): string {
   const parts: string[] = [];
-  parts.push(`Files the team changed (${f.changedFiles.length}):\n${f.changedFiles.map((p) => `- ${p}`).join('\n') || '- none recorded'}`);
+  const listed = f.changedFiles.slice(0, MAX_EVIDENCE_FILES).map((p) => `- ${p}`);
+  if (f.changedFiles.length > MAX_EVIDENCE_FILES) listed.push(`- and ${f.changedFiles.length - MAX_EVIDENCE_FILES} more`);
+  parts.push(`Files the team changed (${f.changedFiles.length}):\n${listed.join('\n') || '- none recorded'}`);
   parts.push(
     'Changes made by commands the agents ran are not in this list; look for them if a command could have written files.',
   );
   if (f.gateFile.status !== 'used') parts.push(`Project checks: none ran (${f.gateFile.status === 'none' ? `no ${GATE_FILE}` : f.gateFile.status}).`);
   for (const c of f.checks) {
     const exit = c.exitCode === undefined ? '' : `, exit code ${c.exitCode}`;
-    parts.push(`Check "${c.name}" (${c.command}): ${c.status}${exit}${c.reason ? `, ${c.reason}` : ''}${c.output ? `\nOutput (end):\n${cut(c.output, MAX_CHECK_OUTPUT_CHARS)}` : ''}`);
+    parts.push(`Check "${c.name}" (${c.command}): ${c.status}${exit}${c.reason ? `, ${c.reason}` : ''}${c.output ? `\nOutput (end):\n${cutStart(c.output, MAX_CHECK_OUTPUT_CHARS)}` : ''}`);
   }
   parts.push(
     f.scanFindings.length
@@ -218,6 +244,10 @@ export interface GateOptions {
   runVerifier: (evidence: string) => Promise<AgentRunResult>;
   signal: AbortSignal;
   onEvent?: (e: GateEvent) => void;
+  // See GateFacts.commandsRan.
+  commandsRan?: boolean;
+  // An error that ends the whole turn (a refused key) is rethrown.
+  isFatal?: (err: unknown) => boolean;
 }
 
 export interface GateResult {
@@ -249,10 +279,35 @@ export async function runGate(o: GateOptions): Promise<GateResult> {
   const planned = o.gateFile.status === 'used' ? o.gateFile.checks : [];
   emit({ type: 'gateStart', checks: planned.map((c) => c.name) });
 
+  // The scan comes first: the checks run code the team just wrote (its
+  // tests, say), so they run only when nothing in it looks dangerous.
+  const scanFindings: ScanFinding[] = [];
+  const unscanned: string[] = [];
+  for (const file of o.changedFiles) {
+    const text = o.readChangedFile(file);
+    if (text === null) continue;
+    if (text === undefined) unscanned.push(file);
+    else for (const m of scanDangerousPatterns(text)) scanFindings.push({ file, description: m.description });
+  }
+  emit({ type: 'scanEnd', files: o.changedFiles.length - unscanned.length, findings: scanFindings.length });
+
+  const wroteCode = o.changedFiles.length > 0 || !!o.commandsRan;
+  const malwareDone = o.team.outcomes.some((x) => x.task.owner === 'malware' && x.task.reviewsChangesOf && x.status === 'done');
+  const holdChecks = scanFindings.length
+    ? 'the scan found a dangerous pattern'
+    : unscanned.length
+      ? 'some changed files could not be scanned'
+      : suspiciousFiles(o.team).length
+        ? 'Malware Protection flagged files'
+        : wroteCode && !malwareDone
+          ? 'the Malware Protection review did not finish'
+          : undefined;
+
   const checks: CheckResult[] = [];
   for (const check of planned) {
     let r: CheckResult;
     if (o.signal.aborted) r = { name: check.name, command: check.command, status: 'not run', reason: 'stopped' };
+    else if (holdChecks) r = { name: check.name, command: check.command, status: 'not run', reason: `held back: ${holdChecks}` };
     else {
       try {
         r = checkResult(check, await o.runCheck(check));
@@ -264,17 +319,7 @@ export async function runGate(o: GateOptions): Promise<GateResult> {
     emit({ type: 'checkEnd', name: r.name, status: r.status, ...(r.reason ? { reason: r.reason } : {}) });
   }
 
-  const scanFindings: ScanFinding[] = [];
-  const unscanned: string[] = [];
-  for (const file of o.changedFiles) {
-    const text = o.readChangedFile(file);
-    if (text === null) continue;
-    if (text === undefined) unscanned.push(file);
-    else for (const m of scanDangerousPatterns(text)) scanFindings.push({ file, description: m.description });
-  }
-  emit({ type: 'scanEnd', files: o.changedFiles.length - unscanned.length, findings: scanFindings.length });
-
-  const facts: GateFacts = { team: o.team, changedFiles: o.changedFiles, gateFile: o.gateFile, checks, scanFindings, unscanned };
+  const facts: GateFacts = { team: o.team, changedFiles: o.changedFiles, gateFile: o.gateFile, checks, scanFindings, unscanned, commandsRan: o.commandsRan };
   const rule = ruleVerdict(facts);
   const result: GateResult = { ...rule, checks, scanFindings, usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, allCostsReported: true };
 
@@ -295,6 +340,7 @@ export async function runGate(o: GateOptions): Promise<GateResult> {
     const said = v.output?.verdict;
     if (said === 'BLOCKED' || said === 'CONDITIONAL' || said === 'READY_FOR_HUMAN_APPROVAL') verdictFromVerifier = said;
   } catch (err: any) {
+    if (o.isFatal?.(err)) throw err;
     result.reasons = [`the verifier could not run: ${err?.message ?? err}`, ...result.reasons];
   }
   if (!verdictFromVerifier) {
@@ -309,6 +355,11 @@ export async function runGate(o: GateOptions): Promise<GateResult> {
     result.reasons = ['the gate was stopped before it finished', ...result.reasons];
   }
   const summary = result.verifier?.output?.summary;
-  emit({ type: 'verdict', verdict: result.verdict, reasons: result.reasons, ...(typeof summary === 'string' ? { summary } : {}) });
+  emit({
+    type: 'verdict',
+    verdict: result.verdict,
+    reasons: result.reasons.slice(0, 10),
+    ...(typeof summary === 'string' ? { summary: summary.length > 500 ? `${summary.slice(0, 500)}...` : summary } : {}),
+  });
   return result;
 }

@@ -309,9 +309,16 @@ describe('loadAgentDefinitions', () => {
   });
 
   it('reports a missing folder instead of throwing', () => {
-    const result = loadAgentDefinitions(path.join(os.tmpdir(), 'rizo-no-such-dir-' + Date.now()), ctx);
-    expect(result.agents).toEqual([]);
-    expect(result.errors[0]).toContain('cannot read the folder');
+    // A missing folder inside a private temp folder: a predictable name
+    // directly in the shared temp dir is something another user could create.
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'rizo-agents-'));
+    try {
+      const result = loadAgentDefinitions(path.join(parent, 'missing'), ctx);
+      expect(result.agents).toEqual([]);
+      expect(result.errors[0]).toContain('cannot read the folder');
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
 

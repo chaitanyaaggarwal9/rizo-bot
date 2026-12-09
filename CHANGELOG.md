@@ -9,6 +9,8 @@ an honest gap. Everything before this point lives in git history instead.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-09
+
 - The bundled Rizo Lang spec is now the 0.7.0 compact spec: file uploads,
   the `site` line, linked records with `with`, built-in admin pages and
   `rizolang check`.

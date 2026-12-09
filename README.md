@@ -99,7 +99,7 @@ Details are in [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md). To report a vul
 Rizo is in active development. Released versions are on the Marketplace, and unreleased changes are in [CHANGELOG.md](CHANGELOG.md).
 
 - **Done:** BYOK chat across 10 providers plus Azure and Bedrock, agent tools, plan mode, undo, MCP, inline edit, autocomplete, Rizo Lang support, Team mode with a release gate, and repository hardening.
-- **Released:** 0.8.0 adds Team mode: a supervisor, specialist agents, mandatory malware and security reviews, and a release gate. 0.7.1 made Bedrock replies stream. 0.7.0 added [Rizo Lang](https://github.com/chaitanyaaggarwal9/rizolang) support.
+- **Released:** 0.8.1 bundles the Rizo Lang 0.7.0 spec. 0.8.0 added Team mode: a supervisor, specialist agents, mandatory malware and security reviews, and a release gate. 0.7.1 made Bedrock replies stream. 0.7.0 added [Rizo Lang](https://github.com/chaitanyaaggarwal9/rizolang) support.
 
 ## Project structure
 

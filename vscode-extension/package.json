@@ -288,6 +288,12 @@
           "minimum": 0,
           "default": 0,
           "markdownDescription": "Most tokens a single model response may use. `0` (the default) means **each model's own maximum**, read from OpenRouter's model list. If your OpenRouter credit can't cover that, Rizo automatically asks for what it can afford."
+        },
+        "rizo.limits.maxTeamCostUsd": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2,
+          "markdownDescription": "In **Team** mode, once the agent team has spent this much (US dollars), no new agent starts; agents already working finish. Uses the cost the provider reports, or Rizo's estimate. A model Rizo has no price for counts as $0. `0` means **no limit**."
         }
       }
     },

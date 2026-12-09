@@ -337,15 +337,25 @@ describe('runAgent', () => {
     expect(r.output?.changedFiles).toEqual(['src/a.ts']);
   });
 
-  it('asks once, without tools, for a corrected answer', async () => {
+  it('asks once for a corrected answer, listing the tools but running none', async () => {
     const { promise, offered, seen } = run('reviewer', [step('Done, all good.'), step('```json\n' + okReview + '\n```', undefined, 0.02)]);
     const r = await promise;
     expect(r.repaired).toBe(true);
     expect(r.output?.summary).toBe('Looks fine.');
-    expect(offered[1]).toEqual([]);
+    // Listed for providers that need them (Bedrock), never run.
+    expect(offered[1]).toEqual(offered[0]);
+    expect(offered[1].length).toBeGreaterThan(0);
     expect(String(seen[1][seen[1].length - 1].content)).toContain('did not match your output contract: the answer did not end with a JSON object');
     expect(r.usage.totalTokens).toBe(20);
     expect(r.usage.cost).toBeCloseTo(0.03);
+  });
+
+  it('refuses a tool call made during the repair', async () => {
+    const { promise, ran } = run('reviewer', [step('Done.'), step(null, [tc('read_file', { path: 'src/app.ts' })])]);
+    const r = await promise;
+    expect(ran).toEqual([]);
+    expect(r.output).toBeUndefined();
+    expect(r.repaired).toBe(true);
   });
 
   it('reports the problems when the repair also fails', async () => {

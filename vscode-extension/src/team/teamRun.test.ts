@@ -497,6 +497,33 @@ describe('runTeam', () => {
     expect(f.started).toEqual([]);
   });
 
+  it('gives the supervisor the planning context, and no one else', async () => {
+    const f = fake({ plan: [t('a', 'product')] });
+    await runTeam({ request: 'x', agents, runAgent: f.runAgent, signal: signal(), planningContext: 'earlier chat' });
+    expect(f.contexts.get('supervisor')).toBe('earlier chat');
+    expect(f.contexts.get('product')).toBeUndefined();
+  });
+
+  it('stops the run on a fatal error from a task, and returns it', async () => {
+    const f = fake({ plan: [t('a', 'product'), t('b', 'database'), t('c', 'reviewer', ['a'])], throws: new Set(['product']), delays: { database: 10 } });
+    const r = await runTeam({ request: 'x', agents, runAgent: f.runAgent, signal: signal(), isFatal: (e) => /product/.test(String((e as Error).message)) });
+    expect((r.fatalError as Error).message).toBe('product crashed');
+    expect(r.stoppedReason).toBe('the provider refused the request: product crashed');
+    expect(statuses(r)).toEqual({ a: 'failed', b: 'done', c: 'stopped' });
+  });
+
+  it('returns a fatal error from the supervisor', async () => {
+    const f = fake({ plan: [], throws: new Set(['supervisor']) });
+    const r = await runTeam({ request: 'x', agents, runAgent: f.runAgent, signal: signal(), isFatal: () => true });
+    expect((r.fatalError as Error).message).toBe('supervisor crashed');
+  });
+
+  it('does not call an ordinary error fatal', async () => {
+    const f = fake({ plan: [t('a', 'product')], throws: new Set(['product']) });
+    const r = await runTeam({ request: 'x', agents, runAgent: f.runAgent, signal: signal(), isFatal: () => false });
+    expect(r.fatalError).toBeUndefined();
+  });
+
   it('passes the plan task to runAgent', async () => {
     const seen: string[] = [];
     const f = fake({ plan: [t('a', 'product')] });

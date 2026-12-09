@@ -414,6 +414,13 @@ function getWorkspaceRoots(): string[] {
 // explicitly allowed for this chat in this workspace (trustPrompts.ts's
 // requestFolderGrants). Never taken from a model's tool-call arguments.
 function resolveSafePath(relativePath: string, extraRoots: string[] = []): string {
+  return resolveWithinRoots(relativePath, toolRoots(extraRoots));
+}
+
+// The roots resolveSafePath checks against, in its order. Exported so the
+// agent team (team/runAgent.ts) checks write permissions against exactly
+// the folders the tools will use.
+export function toolRoots(extraRoots: string[] = []): string[] {
   const roots = [...getWorkspaceRoots()];
   for (const r of extraRoots) {
     try {
@@ -422,7 +429,7 @@ function resolveSafePath(relativePath: string, extraRoots: string[] = []): strin
       /* a granted folder that no longer exists just isn't usable */
     }
   }
-  return resolveWithinRoots(relativePath, roots);
+  return roots;
 }
 
 // The file's true current content — the live editor buffer if one's open
@@ -565,18 +572,31 @@ function isAutoApproved(command: string): boolean {
   return matchesAutoApprove(command, Array.isArray(patterns) ? patterns : []);
 }
 
-async function approveCommand(context: vscode.ExtensionContext, command: string): Promise<boolean> {
+// askingAgent: set for a command from the agent team (team/). Those always
+// ask, naming the agent: a command can change any file, past the agent's
+// own write paths, so neither Always Allow nor auto-approve patterns apply.
+async function approveCommand(context: vscode.ExtensionContext, command: string, askingAgent?: string): Promise<boolean> {
   // Destructive commands always ask, every time — checked first and
   // unconditionally, so no setting below (auto-approve patterns, Always
   // Allow) can ever skip this, on purpose.
   const reasons = destructiveReasons(command);
   if (reasons.length) {
     const choice = await vscode.window.showWarningMessage(
-      `⚠️ This command is hard to reverse once run:\n\n${command}`,
+      `⚠️ ${askingAgent ? `The ${askingAgent} agent wants to run a command that` : 'This command'} is hard to reverse once run:\n\n${command}`,
       { modal: true, detail: `Why: ${reasons.join('; ')}.` },
       'Yes, run this destructive command',
     );
     return choice === 'Yes, run this destructive command';
+  }
+
+  if (askingAgent) {
+    const choice = await vscode.window.showInformationMessage(
+      `The ${askingAgent} agent wants to run this command. Commands from the agent team always ask, since a command can change any file.\n\n${command}`,
+      { modal: true },
+      'Approve',
+      'Reject',
+    );
+    return choice === 'Approve';
   }
 
   if (isAutoApproved(command)) return true;
@@ -703,9 +723,9 @@ function runShell(command: string, cwd: string, env: Record<string, string>, sig
   });
 }
 
-async function runCommand(context: vscode.ExtensionContext, command: string, signal?: AbortSignal): Promise<string> {
+async function runCommand(context: vscode.ExtensionContext, command: string, signal?: AbortSignal, askingAgent?: string): Promise<string> {
   if (typeof command !== 'string' || !command.trim()) return 'Error: run_command needs a non-empty "command" string.';
-  const approved = await approveCommand(context, command);
+  const approved = await approveCommand(context, command, askingAgent);
   if (!approved) return 'User rejected running this command. Do not retry without asking why.';
   if (signal?.aborted) return 'Stopped: the user stopped this turn, so this command was not run.';
 
@@ -967,6 +987,9 @@ export async function executeTool(
   // Called with the file's real path right before write_file/edit_file
   // changes it, so the reply can be undone (agent/checkpoints.ts).
   beforeWrite?: (absPath: string) => void,
+  // The agent team member making this call, if any: its commands always
+  // ask (approveCommand).
+  askingAgent?: string,
 ): Promise<string> {
   // Backstop for rizo.permissions.disabledTools — chatPanel.ts already
   // filters TOOLS before offering them to the model, so this only matters
@@ -1055,7 +1078,7 @@ export async function executeTool(
       }
 
       case 'run_command':
-        return await runCommand(context, args.command, signal);
+        return await runCommand(context, args.command, signal, askingAgent);
 
       case 'search_past_work':
         return searchPastWork(context, args.path, currentThreadId);

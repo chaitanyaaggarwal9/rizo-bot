@@ -60,6 +60,9 @@ export interface RunAgentOptions {
   onToolStart?: (call: ToolCall) => void;
   onToolEnd?: (call: ToolCall, ok: boolean, result: string) => void;
   onUsage?: (total: Usage) => void;
+  // An error that must end the whole team (the provider refused the key).
+  // Rethrown even from the repair round, which otherwise keeps the run.
+  isFatal?: (err: unknown) => boolean;
 }
 
 export interface AgentRunResult {
@@ -353,8 +356,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
   let value = extractFinalJson(loop.reply);
   let errors = checkAgentOutput(value, agent.output);
   if (errors.length) {
-    // One repair round, with no tools: the work is done, only the answer's
-    // shape is wrong. A failure here keeps everything the run already did.
+    // One repair round: the work is done, only the answer's shape is
+    // wrong, so every tool call is refused. The tools are still listed,
+    // since some providers (Bedrock) reject a conversation holding tool
+    // calls when the request lists none. A failure here keeps everything
+    // the run already did.
     messages.push({ role: 'assistant', content: loop.reply }, { role: 'user', content: repairRequest(errors, agent.output) });
     result.repaired = true;
     try {
@@ -362,7 +368,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
         messages,
         maxSteps: 1,
         signal,
-        callModel: (msgs) => opts.callModel(msgs, [], signal),
+        callModel: (msgs) => opts.callModel(msgs, tools, signal),
         runTool: async () => NO_TOOLS_WHILE_REPAIRING,
         refuseTool: () => NO_TOOLS_WHILE_REPAIRING,
         onUsage: (u) => opts.onUsage?.(addUsage(loop.usage, u)),
@@ -375,6 +381,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentRunResult> {
         errors = checkAgentOutput(value, agent.output);
       }
     } catch (err: any) {
+      // The repair is one model call, so a failed one spent nothing. A
+      // refused key still ends the whole team.
+      if (!signal.aborted && opts.isFatal?.(err)) throw err;
       result.allCostsReported = false;
       errors = signal.aborted ? ['stopped before it finished'] : [...errors, `the repair request failed: ${err?.message ?? err}`];
     }

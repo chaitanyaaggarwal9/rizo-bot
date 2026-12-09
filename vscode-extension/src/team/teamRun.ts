@@ -81,6 +81,12 @@ export interface TeamRunOptions {
   // stops too, since the limit can't be checked.
   maxCostUsd?: number;
   onEvent?: (event: TeamEvent) => void;
+  // Background for the supervisor only (the recent chat, project notes),
+  // passed to it as data like other agents' results.
+  planningContext?: string;
+  // An error no later agent could get past, such as the provider refusing
+  // the key. The run stops, and the error is returned as fatalError.
+  isFatal?: (err: unknown) => boolean;
 }
 
 export interface TeamRunResult {
@@ -92,6 +98,8 @@ export interface TeamRunResult {
   allCostsReported: boolean;
   // Set when the run ended early: no usable plan, Stop or the cost limit.
   stoppedReason?: string;
+  // The error that stopped the run, when isFatal said so.
+  fatalError?: unknown;
 }
 
 // ---------- plan ----------
@@ -310,9 +318,10 @@ export async function runTeam(opts: TeamRunOptions): Promise<TeamRunResult> {
   emit({ type: 'planning' });
   let sup: AgentRunResult;
   try {
-    sup = await opts.runAgent(supervisor, opts.request, undefined, { id: 'plan', owner: supervisor.id, task: opts.request, acceptanceCriteria: [], dependsOn: [] });
+    sup = await opts.runAgent(supervisor, opts.request, opts.planningContext, { id: 'plan', owner: supervisor.id, task: opts.request, acceptanceCriteria: [], dependsOn: [] });
   } catch (err: any) {
-    return { ...result, stoppedReason: signal.aborted ? 'stopped' : `the supervisor could not plan: ${err?.message ?? String(err)}` };
+    if (signal.aborted) return { ...result, stoppedReason: 'stopped' };
+    return { ...result, stoppedReason: `the supervisor could not plan: ${err?.message ?? String(err)}`, ...(opts.isFatal?.(err) ? { fatalError: err } : {}) };
   }
   result.supervisor = sup;
   account(sup);
@@ -353,6 +362,10 @@ export async function runTeam(opts: TeamRunOptions): Promise<TeamRunResult> {
         }
       } catch (err: any) {
         outcome = { task, status: signal.aborted ? 'stopped' : 'failed', reason: err?.message ?? String(err) };
+        if (!signal.aborted && opts.isFatal?.(err)) {
+          result.fatalError ??= err;
+          result.stoppedReason ??= `the provider refused the request: ${err?.message ?? String(err)}`;
+        }
       }
       running.delete(task.id);
       finish(outcome);

@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as vscode from 'vscode';
 import { executeTool, findSymbolPosition } from './tools';
 import { createThread, saveThreadMessages } from '../storage/threadStore';
 
@@ -138,5 +139,53 @@ describe('search_past_work', () => {
 
     const noMatch = await executeTool(context, 'search_past_work', JSON.stringify({ path: 'src/configuration.ts' }), []);
     expect(noMatch).toContain('No record');
+  });
+});
+
+describe('commands from the agent team', () => {
+  // Every workspaceState flag on, so "Always Allow (this project)" is on.
+  const alwaysAllowContext = { workspaceState: { get: () => true, update: async () => {} } } as any;
+  const original = vscode.window.showInformationMessage;
+  let asked: string[] = [];
+  beforeEach(() => {
+    asked = [];
+    (vscode.window as any).showInformationMessage = async (message: string) => {
+      asked.push(message);
+      return undefined; // dialog dismissed
+    };
+  });
+  afterEach(() => {
+    (vscode.window as any).showInformationMessage = original;
+  });
+
+  it('always ask, naming the agent, even with Always Allow on', async () => {
+    const result = await executeTool(alwaysAllowContext, 'run_command', JSON.stringify({ command: 'echo hi' }), [], undefined, undefined, undefined, 'QA Engineer');
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('The QA Engineer agent wants to run this command');
+    expect(asked[0]).toContain('echo hi');
+    expect(result).toBe('User rejected running this command. Do not retry without asking why.');
+  });
+
+  it('show the hard-to-reverse warning first, naming the agent', async () => {
+    const warned: string[] = [];
+    const originalWarning = vscode.window.showWarningMessage;
+    (vscode.window as any).showWarningMessage = async (message: string) => {
+      warned.push(message);
+      return undefined;
+    };
+    try {
+      const result = await executeTool(alwaysAllowContext, 'run_command', JSON.stringify({ command: 'git reset --hard HEAD~3' }), [], undefined, undefined, undefined, 'Backend Engineer');
+      expect(warned).toHaveLength(1);
+      expect(warned[0]).toContain('The Backend Engineer agent wants to run a command that is hard to reverse');
+      expect(asked).toEqual([]);
+      expect(result).toBe('User rejected running this command. Do not retry without asking why.');
+    } finally {
+      (vscode.window as any).showWarningMessage = originalWarning;
+    }
+  });
+
+  it('while a normal chat command with Always Allow on does not ask', async () => {
+    await executeTool(alwaysAllowContext, 'run_command', JSON.stringify({ command: 'echo hi' }), []);
+    expect(asked).toEqual([]);
   });
 });

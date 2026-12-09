@@ -212,6 +212,10 @@ describe('isSafeWritePattern', () => {
     }
   });
 
+  it('refuses more than one "**", names ending in a dot and Windows short names', () => {
+    for (const p of ['a/**/b/**', 'src/x.', 'src/GIT~1/**', 'NODE_M~1/**']) expect(isSafeWritePattern(p), p).toBe(false);
+  });
+
   it('refuses secret files and files that change tool behaviour', () => {
     for (const p of ['.env', '**/.env', 'config/.env.production', 'id_rsa', '**/.npmrc', '.gitattributes']) {
       expect(isSafeWritePattern(p), p).toBe(false);

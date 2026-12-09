@@ -101,12 +101,57 @@ export function isSafeWritePattern(pattern: unknown): boolean {
   if (parts.some((part) => part === '' || part === '.' || part === '..')) return false;
   // Nothing but wildcards ("**", "*/*", "**/**") would cover the whole tree.
   if (parts.every((part) => /^\*+$/.test(part))) return false;
+  // One "**" at most: several in a row make matching slow and add nothing.
+  if (parts.filter((part) => part === '**').length > 1) return false;
   for (const part of parts) {
     const lower = part.toLowerCase();
-    if (DENIED_SEGMENTS.has(lower)) return false;
+    if (DENIED_SEGMENTS.has(lower) || isAliasName(part)) return false;
     if (lower.startsWith('.') && lower.includes('*')) return false;
   }
   return !isSecretFile(pattern) && !isProtectedPath(pattern.toLowerCase());
+}
+
+// Names Windows treats as another name: 8.3 short names (GIT~1 can be
+// .git, NODE_M~1 node_modules) and names ending in a dot or space, which
+// Windows drops (id_rsa. is id_rsa). Refused everywhere, on every system.
+function isAliasName(part: string): boolean {
+  return /~\d/.test(part) || /[. ]$/.test(part);
+}
+
+// The same rule for a concrete workspace-relative path an agent is about to
+// write: no denied folder in any segment (any case), no Windows alias name,
+// no secret file and no file that changes git, CI, Rizo or the editor.
+export function isForbiddenWriteTarget(relPath: string): boolean {
+  const parts = relPath.split(/[\\/]+/).filter(Boolean);
+  if (parts.some((part) => DENIED_SEGMENTS.has(part.toLowerCase()) || isAliasName(part))) return true;
+  return isSecretFile(relPath) || isProtectedPath(relPath.toLowerCase());
+}
+
+// Whether a workspace-relative path (forward slashes) matches a write
+// pattern from isSafeWritePattern. "**" is any number of folders, "*" is any
+// characters within one name. Like most glob tools, a wildcard never
+// matches a name that starts with ".": "src/*" doesn't cover src/.env.
+// Case-sensitive, so a pattern never allows more than it says.
+export function matchesWritePattern(pattern: string, relPath: string): boolean {
+  const parts = pattern.split('/');
+  let source = '^';
+  parts.forEach((part, i) => {
+    const last = i === parts.length - 1;
+    if (part === '**') {
+      source += last ? '(?:(?!\\.)[^/]+(?:/|$))+' : '(?:(?!\\.)[^/]+/)*';
+      return;
+    }
+    if (part === '*') {
+      source += '(?!\\.)[^/]+' + (last ? '' : '/');
+      return;
+    }
+    const segment = part
+      .split('*')
+      .map((s) => s.replace(/[.+^${}()|[\]\\?-]/g, '\\$&'))
+      .join('[^/]*');
+    source += (part.startsWith('*') ? '(?!\\.)' : '') + segment + (last ? '' : '/');
+  });
+  return new RegExp(source + '$').test(relPath);
 }
 
 function isStringArray(value: unknown): value is string[] {

@@ -30,9 +30,10 @@ export interface AgentLoopOptions {
   callModel: (messages: ChatMessage[]) => Promise<ModelStep>;
   runTool: (call: ToolCall) => Promise<string>;
   // An error result when this tool must not run here (plan mode, or an
-  // agent's own tool list), instead of running it. undefined or '' means
-  // the tool runs; a refusal should start with "Error:".
-  refuseTool?: (name: string) => string | undefined;
+  // agent's own tool list and write paths), instead of running it.
+  // undefined or '' means the tool runs; a refusal should start with
+  // "Error:". argsJson is the call's raw arguments.
+  refuseTool?: (name: string, argsJson: string) => string | undefined;
   // After every model round-trip, with the running totals.
   onUsage?: (total: Usage) => void;
   onToolStart?: (call: ToolCall) => void;
@@ -137,7 +138,7 @@ export async function runAgentLoop(opts: AgentLoopOptions): Promise<AgentLoopRes
       const isLastCall = call === message.tool_calls[message.tool_calls.length - 1];
       const looksTruncated =
         finishReason === 'length' && isLastCall && MUTATING_FILE_TOOLS.has(call.function.name) && !isParseableJson(call.function.arguments);
-      const refusal = looksTruncated ? undefined : opts.refuseTool?.(call.function.name);
+      const refusal = looksTruncated ? undefined : opts.refuseTool?.(call.function.name, call.function.arguments);
       const output = looksTruncated ? truncatedCallMessage(call.function.name) : refusal || (await opts.runTool(call));
 
       const ok = !output.startsWith('Error:');

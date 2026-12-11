@@ -184,6 +184,11 @@ section.first { border-top: 0; padding-top: 72px; }
 /* In a screenshot frame, the button sits in the frame's title bar. */
 .frame .anim-toggle { top: -30px; right: 12px; padding: 3px 11px; }
 .caption { margin-top: 14px; font-size: 14px; color: var(--muted); }
+/* Launch film: it has sound, so it plays only when the visitor presses play. */
+.film {
+  display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 14px; background: #f4f7f6;
+  box-shadow: 0 0 0 1px var(--line-strong), 0 30px 60px -30px rgba(15, 20, 20, 0.35);
+}
 
 /* ---------- code ---------- */
 .code {

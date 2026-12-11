@@ -28,6 +28,7 @@ website/
     ├── rizo-agent.png       The chat panel during a task
     ├── rizo-team.png        A finished Team mode run with its release gate
     ├── rizo-team.mp4        The same run as a 24-second loop (poster: rizo-team.png)
+    ├── rizo-film.mp4        The 32-second launch film, with music (poster: rizo-film.jpg)
     └── rizo-providers.png   The new-chat provider picker
 ```
 
@@ -46,6 +47,9 @@ website/
   renders of the extension's actual `media/chat.html`, `chat.css` and
   `chat.js` with a sample conversation. Retake them when the chat view
   changes.
+- **The launch film is illustrated.** `rizo-film.mp4` on /rizobot is a
+  promotional film, not a screenshot: its chat panel is drawn for the film.
+  Its caption says so. It has sound, so it never autoplays.
 
 ## Analytics and privacy
 
